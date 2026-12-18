@@ -1,0 +1,51 @@
+# CareCore HMS — Local Hospital Management System (React + PHP + SQLite)
+
+A lightweight, multi-PC local Hospital Management System that runs **without starting XAMPP, Apache, or MySQL**.
+
+## How It Works Without XAMPP
+1. **Database = SQLite (`backend/data/hospital.db`)**: No MySQL server needed. Data is stored in a single file with WAL mode enabled so multiple reception/doctor PCs can read and write concurrently.
+2. **Backend + Frontend in One Server**: The React app is compiled into `frontend/dist/`. PHP's built-in web server (`php -S 0.0.0.0:8080`) serves both the React UI and the `/api/*` REST endpoints from a single process.
+3. **Portable PHP Option**: If deploying to a fresh Windows PC that has never installed XAMPP, download the official **PHP 8.x Zip (x64 Thread Safe)** from `https://windows.php.net/download/`, extract it to `runtime\php\`, and enable `extension=pdo_sqlite` in `runtime\php\php.ini`. `start-hospital.bat` will automatically use `runtime\php\php.exe` first.
+
+---
+
+## Quick Start (Single Double-Click)
+- Double-click **`start-hospital.bat`** (opens in browser at `http://localhost:8080`).
+- **Auto-start silently on Windows boot** (no console window, zero manual steps for the client):
+  Double-click **`install-autostart.bat`**.
+
+### Default Demo Accounts
+| Role | Username | Password |
+|---|---|---|
+| Admin | `admin` | `admin123` |
+| Doctor | `doctor` | `doctor123` |
+| Receptionist | `reception` | `reception123` |
+
+**Before going live:** sign in as Admin, create real staff accounts under **Users & Access**, then deactivate the demo accounts and change the admin password.
+
+## Backups and Restore
+Backups run automatically (daily by default) into `backend/data/backups/`. Admin manages them under **Backup & Recovery**. A restore is staged from the screen and applied the next time `start-hospital.bat` starts the server.
+
+---
+
+## Accessing From Multiple PCs via a Dedicated IP Address
+
+### Step 1 & 2: Auto-Detect & Set Dedicated Static IP + Firewall (One-Click)
+Double-click **`setup-network.bat`** (and click **Yes** when Windows asks for Administrator permission). It will automatically:
+1. Open TCP port `8080` in Windows Firewall.
+2. Detect your active Ethernet/Wi-Fi adapter, router gateway, and DNS.
+3. Find an unused IP on your subnet (for example, `192.168.1.200`) and lock it in as your dedicated static IP (or keep your existing static IP if already configured).
+
+*(Prefer manual control? You can still bind a specific IP via PowerShell as Administrator:)*
+```powershell
+.\setup-network.ps1 -InterfaceAlias "Ethernet" -StaticIP "192.168.1.50" -DefaultGateway "192.168.1.1" -DnsServer "8.8.8.8"
+```
+
+### Step 3: Open From Other PCs on the Network
+On any reception desk, doctor room PC, or tablet connected to the same network, open Chrome/Edge and visit:
+```text
+http://<DEDICATED_IP>:8080
+```
+For example: `http://192.168.1.50:8080`
+
+You can also view the active LAN URLs anytime inside the app under **Network & Staff**.
