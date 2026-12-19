@@ -29,11 +29,26 @@ export default function SystemOverviewView({ user, notify, goTo }) {
   return (
     <>
       <div className="stats-grid">
-        <div className="stat-card"><div className="stat-label">Active Accounts</div><div className="stat-value">{o.users_active}<span className="stat-sub"> / {o.users_total}</span></div></div>
-        <div className="stat-card"><div className="stat-label">Signed-in Sessions</div><div className="stat-value">{o.sessions_active}</div></div>
-        <div className="stat-card"><div className="stat-label">Failed Sign-ins (24h)</div><div className="stat-value" style={{ color: o.failed_logins_24h > 5 ? 'var(--danger)' : undefined }}>{o.failed_logins_24h}</div></div>
-        <div className="stat-card"><div className="stat-label">Locked Accounts</div><div className="stat-value" style={{ color: o.users_locked ? 'var(--warning)' : undefined }}>{o.users_locked}</div></div>
-        <div className="stat-card"><div className="stat-label">Pending Access Requests</div><div className="stat-value">{o.pending_access_requests}</div></div>
+        <button type="button" className="stat-card stat-card-link" onClick={() => goTo && goTo('users')}>
+          <div className="stat-label">Active Accounts</div>
+          <div className="stat-value">{o.users_active}<span className="stat-sub"> / {o.users_total}</span></div>
+        </button>
+        <button type="button" className="stat-card stat-card-link" onClick={() => goTo && goTo('users')}>
+          <div className="stat-label">Signed-in Sessions</div>
+          <div className="stat-value">{o.sessions_active}</div>
+        </button>
+        <button type="button" className="stat-card stat-card-link" onClick={() => goTo && goTo('security')}>
+          <div className="stat-label">Failed Sign-ins (24h)</div>
+          <div className="stat-value" style={{ color: o.failed_logins_24h > 5 ? 'var(--danger)' : undefined }}>{o.failed_logins_24h}</div>
+        </button>
+        <button type="button" className="stat-card stat-card-link" onClick={() => goTo && goTo('security')}>
+          <div className="stat-label">Locked Accounts</div>
+          <div className="stat-value" style={{ color: o.users_locked ? 'var(--warning)' : undefined }}>{o.users_locked}</div>
+        </button>
+        <button type="button" className="stat-card stat-card-link" onClick={() => goTo && goTo('users')}>
+          <div className="stat-label">Pending Access Requests</div>
+          <div className="stat-value">{o.pending_access_requests}</div>
+        </button>
       </div>
 
       <div className="grid-2">

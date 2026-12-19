@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
+import { useConfirm } from '../confirm.jsx';
 import { apiFetch, hasPerm } from '../api.js';
 import { useRealtimeSync } from '../useRealtimeSync.js';
+import Modal from '../Modal.jsx';
 
 const EMPTY_PATIENT = {
   first_name: '',
@@ -50,6 +52,7 @@ function calcAge(dob) {
 }
 
 export default function RegistrationVisitsView({ user, notify }) {
+  const confirm = useConfirm();
   const [tab, setTab] = useState('patients');
   const [patients, setPatients] = useState([]);
   const [encounters, setEncounters] = useState([]);
@@ -150,6 +153,8 @@ export default function RegistrationVisitsView({ user, notify }) {
   }
 
   async function approveVisit(enc) {
+    const ok = await confirm({ title: `Approve ${enc.visit_no} without full payment?`, message: 'Use this only for insurance or authorised credit. The patient moves to Nursing & Triage.', confirmLabel: 'Approve visit' });
+    if (!ok) return;
     try {
       await apiFetch(`/api/encounters/${enc.id}`, {
         method: 'PATCH',
@@ -170,6 +175,22 @@ export default function RegistrationVisitsView({ user, notify }) {
     }
   }
 
+  const [mergeFor, setMergeFor] = useState(null);
+  const [mergeForm, setMergeForm] = useState({ primary_id: '', reason: '' });
+
+  async function submitMerge(e) {
+    e.preventDefault();
+    const ok = await confirm({ title: 'Send merge request?', message: `${mergeFor.full_name} (${mergeFor.mrn}) will be merged into the selected record once the Hospital Administrator approves.`, confirmLabel: 'Send request' });
+    if (!ok) return;
+    try {
+      await apiFetch('/api/merge-requests', { method: 'POST', body: JSON.stringify({ primary_id: Number(mergeForm.primary_id), duplicate_id: mergeFor.id, reason: mergeForm.reason }) });
+      notify('Merge request sent for approval');
+      setMergeFor(null);
+    } catch (err) {
+      notify(err.message);
+    }
+  }
+
   const pendingApprovals = encounters.filter((e) => e.approval_status !== 'Approved');
 
   return (
@@ -178,9 +199,11 @@ export default function RegistrationVisitsView({ user, notify }) {
         <button className={`tab-btn ${tab === 'patients' ? 'active' : ''}`} onClick={() => setTab('patients')}>
           Patient Registry ({patients.length})
         </button>
-        <button className={`tab-btn ${tab === 'approvals' ? 'active' : ''}`} onClick={() => setTab('approvals')}>
-          Patient Approval ({pendingApprovals.length})
-        </button>
+        {hasPerm(user, 'billing.collect_payment', 'billing.approve_adjustment') && (
+          <button className={`tab-btn ${tab === 'approvals' ? 'active' : ''}`} onClick={() => setTab('approvals')}>
+            Awaiting Payment ({pendingApprovals.length})
+          </button>
+        )}
         <button className={`tab-btn ${tab === 'visits' ? 'active' : ''}`} onClick={() => setTab('visits')}>
           All Visits ({encounters.length})
         </button>
@@ -242,6 +265,9 @@ export default function RegistrationVisitsView({ user, notify }) {
                         <button className="btn btn-secondary btn-sm" onClick={() => viewHistory(p.id)}>Record</button>
                         {hasPerm(user, 'patients.edit') && (
                           <button className="btn btn-secondary btn-sm" onClick={() => openEditPatient(p)}>Edit</button>
+                        )}
+                        {hasPerm(user, 'patients.request_merge') && (
+                          <button className="btn btn-secondary btn-sm" onClick={() => { setMergeFor(p); setMergeForm({ primary_id: '', reason: '' }); }}>Merge</button>
                         )}
                       </div>
                     </td>
@@ -319,11 +345,8 @@ export default function RegistrationVisitsView({ user, notify }) {
         </div>
       )}
 
-      {patientModal && (
-        <div className="modal-backdrop">
-          <div className="modal">
-            <h3 style={{ marginTop: 0 }}>{editingId ? 'Edit Patient' : 'Register New Patient'}</h3>
-            <div className="tabs" style={{ marginBottom: 14 }}>
+      <Modal isOpen={patientModal} onClose={() => setPatientModal(false)} title={editingId ? 'Edit Patient' : 'Register New Patient'}>
+        <div className="tabs" style={{ marginBottom: 14 }}>
               {STEPS.map((label, idx) => (
                 <button key={label} type="button" className={`tab-btn ${step === idx ? 'active' : ''}`} onClick={() => setStep(idx)}>
                   {label}
@@ -450,21 +473,21 @@ export default function RegistrationVisitsView({ user, notify }) {
                 <button type="button" className="btn btn-secondary" onClick={() => setPatientModal(false)}>Cancel</button>
                 {step > 0 && <button type="button" className="btn btn-secondary" onClick={() => setStep(step - 1)}>Previous</button>}
                 {step < STEPS.length - 1 ? (
-                  <button type="button" className="btn btn-primary" onClick={() => setStep(step + 1)}>Next</button>
+                  <button key="step-next" type="button" className="btn btn-primary" onClick={() => setStep(step + 1)}>Next</button>
                 ) : (
-                  <button type="submit" className="btn btn-primary">Save Patient</button>
+                  <button key="step-save" type="submit" className="btn btn-primary">Save Patient</button>
                 )}
               </div>
             </form>
-          </div>
-        </div>
-      )}
+      </Modal>
 
-      {visitModal && (
-        <div className="modal-backdrop">
-          <div className="modal">
-            <h3 style={{ marginTop: 0 }}>Create Visit — {visitModal.full_name} ({visitModal.mrn})</h3>
-            <form onSubmit={createVisit}>
+      <Modal
+        isOpen={Boolean(visitModal)}
+        onClose={() => setVisitModal(null)}
+        title={visitModal ? `Create Visit — ${visitModal.full_name} (${visitModal.mrn})` : ''}
+      >
+        {visitModal && (
+          <form onSubmit={createVisit}>
               <div className="form-grid">
                 <div className="form-field">
                   <label>Department</label>
@@ -489,14 +512,17 @@ export default function RegistrationVisitsView({ user, notify }) {
                 <button type="submit" className="btn btn-primary">Create Visit</button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+        )}
+      </Modal>
 
-      {historyPatient && (
-        <div className="modal-backdrop">
-          <div className="modal" style={{ maxWidth: 760 }}>
-            <h3 style={{ marginTop: 0 }}>{historyPatient.full_name} — {historyPatient.mrn}</h3>
+      <Modal
+        isOpen={Boolean(historyPatient)}
+        onClose={() => setHistoryPatient(null)}
+        title={historyPatient ? `${historyPatient.full_name} — ${historyPatient.mrn}` : ''}
+        maxWidth={760}
+      >
+        {historyPatient && (
+          <>
             <p style={{ fontSize: 13, color: 'var(--muted)', marginTop: 0 }}>
               {historyPatient.gender} · {calcAge(historyPatient.dob)} · Phone: {historyPatient.phone} · Allergies: {historyPatient.allergies || 'None'}
             </p>
@@ -519,9 +545,34 @@ export default function RegistrationVisitsView({ user, notify }) {
             <div className="modal-actions">
               <button className="btn btn-primary" onClick={() => setHistoryPatient(null)}>Close</button>
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </Modal>
+
+      <Modal isOpen={Boolean(mergeFor)} onClose={() => setMergeFor(null)} title="Request Duplicate Merge" maxWidth={480}>
+        {mergeFor && (
+          <>
+            <p className="hint" style={{ marginTop: 0 }}>Duplicate record: <strong>{mergeFor.full_name}</strong> ({mergeFor.mrn}). All visits, bills and results move to the record you keep. The Hospital Administrator must approve.</p>
+            <form onSubmit={submitMerge}>
+              <div className="form-field">
+                <label>Record to keep *</label>
+                <select className="select" required value={mergeForm.primary_id} onChange={(e) => setMergeForm({ ...mergeForm, primary_id: e.target.value })}>
+                  <option value="">Select the correct patient record</option>
+                  {patients.filter((x) => x.id !== mergeFor.id).map((x) => <option key={x.id} value={x.id}>{x.mrn} — {x.full_name} ({x.phone})</option>)}
+                </select>
+              </div>
+              <div className="form-field">
+                <label>Reason *</label>
+                <textarea className="textarea" rows="2" required minLength={5} value={mergeForm.reason} onChange={(e) => setMergeForm({ ...mergeForm, reason: e.target.value })} placeholder="e.g. Same person registered twice with different spelling" />
+              </div>
+              <div className="modal-actions">
+                <button type="button" className="btn btn-secondary" onClick={() => setMergeFor(null)}>Cancel</button>
+                <button type="submit" className="btn btn-primary">Send Request</button>
+              </div>
+            </form>
+          </>
+        )}
+      </Modal>
     </>
   );
 }

@@ -12,6 +12,7 @@ function get_role_permissions(string $role): array
             'admin.security',
             'admin.health',
             'audit.view',
+            'alerts.system',
         ],
         'hospital_admin' => [
             'dashboard.view',
@@ -34,6 +35,11 @@ function get_role_permissions(string $role): array
             'admin.backup_status',
             'admin.suspend_request',
             'audit.view',
+            'alerts.stock',
+            'alerts.critical',
+            'alerts.imaging',
+            'admin.access_approve',
+            'patients.approve_merge',
         ],
         'receptionist' => [
             'dashboard.view',
@@ -44,6 +50,7 @@ function get_role_permissions(string $role): array
             'visits.create',
             'visits.update',
             'visits.all_departments',
+            'patients.request_merge',
         ],
         'cashier' => [
             'dashboard.view',
@@ -55,6 +62,7 @@ function get_role_permissions(string $role): array
             'billing.collect_payment',
             'billing.request_adjustment',
             'billing.personal_report',
+            'billing.claims',
         ],
         'nurse' => [
             'dashboard.view',
@@ -66,6 +74,8 @@ function get_role_permissions(string $role): array
             'nursing.record',
             'lab.view',
             'radiology.view',
+            'alerts.critical',
+            'alerts.imaging',
         ],
         'doctor' => [
             'dashboard.view',
@@ -73,7 +83,6 @@ function get_role_permissions(string $role): array
             'patients.clinical_history',
             'visits.view',
             'visits.update',
-            'billing.view',
             'nursing.view',
             'consultation.view',
             'consultation.write',
@@ -84,6 +93,8 @@ function get_role_permissions(string $role): array
             'pharmacy.view',
             'pharmacy.prescribe',
             'reports.clinical',
+            'alerts.critical',
+            'alerts.imaging',
         ],
         'lab_tech' => [
             'dashboard.view',
@@ -93,6 +104,7 @@ function get_role_permissions(string $role): array
             'lab.process',
             'lab.amend',
             'reports.clinical',
+            'alerts.critical',
         ],
         'radiologist' => [
             'dashboard.view',
@@ -102,6 +114,7 @@ function get_role_permissions(string $role): array
             'radiology.process',
             'radiology.amend',
             'reports.clinical',
+            'alerts.imaging',
         ],
         'pharmacist' => [
             'dashboard.view',
@@ -112,6 +125,7 @@ function get_role_permissions(string $role): array
             'pharmacy.stock',
             'pharmacy.request_adjustment',
             'reports.operational',
+            'alerts.stock',
         ],
         'accountant' => [
             'dashboard.view',
@@ -122,6 +136,7 @@ function get_role_permissions(string $role): array
             'reports.financial',
             'reports.operational',
             'reports.reconciliation',
+            'billing.claims_pay',
         ],
         'auditor' => [
             'dashboard.view',

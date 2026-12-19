@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { apiFetch, hasPerm } from '../api.js';
 import { useRealtimeSync } from '../useRealtimeSync.js';
+import Modal from '../Modal.jsx';
 
 const EMPTY_VITALS = {
   bp_systolic: '',
@@ -24,6 +25,8 @@ export default function NursingView({ user, notify }) {
   const [selectedVisit, setSelectedVisit] = useState(null);
   const [form, setForm] = useState(EMPTY_VITALS);
   const [extraVitals, setExtraVitals] = useState([]);
+  const [allergies, setAllergies] = useState('');
+  const [history, setHistory] = useState([]);
 
   async function loadAll() {
     try {
@@ -42,6 +45,14 @@ export default function NursingView({ user, notify }) {
 
   useRealtimeSync(loadAll);
 
+  useEffect(() => {
+    if (!selectedVisit) return;
+    setAllergies('');
+    setHistory([]);
+    apiFetch(`/api/patients/${selectedVisit.patient_id}`).then((p) => setAllergies(p.allergies && p.allergies !== 'None' ? p.allergies : '')).catch(() => {});
+    setHistory(assessments.filter((a) => a.patient_id === selectedVisit.patient_id).slice(0, 3));
+  }, [selectedVisit]);
+
   const w = parseFloat(form.weight_kg);
   const h = parseFloat(form.height_cm);
   const liveBmi = w > 0 && h > 0 ? (w / ((h / 100) * (h / 100))).toFixed(2) : '-';
@@ -56,7 +67,7 @@ export default function NursingView({ user, notify }) {
       const cleanExtras = extraVitals.filter((v) => v.label.trim() && v.value.trim());
       const res = await apiFetch('/api/nursing', {
         method: 'POST',
-        body: JSON.stringify({ ...form, extra_vitals: cleanExtras, encounter_id: selectedVisit.id }),
+        body: JSON.stringify({ ...form, allergies: allergies.trim() || 'None', extra_vitals: cleanExtras, encounter_id: selectedVisit.id }),
       });
       notify(`Vitals recorded (BMI: ${res.bmi || 'N/A'}) and sent to Doctor`);
       setSelectedVisit(null);
@@ -132,10 +143,20 @@ export default function NursingView({ user, notify }) {
         </div>
       </div>
 
-      {selectedVisit && (
-        <div className="modal-backdrop">
-          <div className="modal">
-            <h3 style={{ marginTop: 0 }}>Nursing Triage — {selectedVisit.patient_name} ({selectedVisit.visit_no})</h3>
+      <Modal
+        isOpen={Boolean(selectedVisit)}
+        onClose={() => setSelectedVisit(null)}
+        title={selectedVisit ? `Nursing Triage — ${selectedVisit.patient_name} (${selectedVisit.visit_no})` : ''}
+      >
+        {selectedVisit && (
+          <>
+            {allergies && <div className="alert-error"><strong>Known allergies:</strong> {allergies}</div>}
+            {history.length > 0 && (
+              <div className="alert-warning" style={{ fontSize: 13 }}>
+                <strong>Previous visits:</strong>{' '}
+                {history.map((h) => `${String(h.created_at).slice(0, 10)}: BP ${h.bp_systolic || '-'}/${h.bp_diastolic || '-'}, Pulse ${h.pulse_rate || '-'}, Wt ${h.weight_kg || '-'}kg`).join(' · ')}
+              </div>
+            )}
             <form onSubmit={submitVitals}>
               <div className="form-grid-3">
                 <div className="form-field"><label>BP Systolic (mmHg)</label><input type="number" className="input" value={form.bp_systolic} onChange={(e) => setForm({ ...form, bp_systolic: e.target.value })} /></div>
@@ -173,6 +194,7 @@ export default function NursingView({ user, notify }) {
               </div>
 
               <div className="form-grid" style={{ marginTop: 10 }}>
+                <div className="form-field full"><label>Known Allergies (leave blank if none)</label><input className="input" placeholder="e.g. Penicillin, sulfa drugs" value={allergies} onChange={(e) => setAllergies(e.target.value)} /></div>
                 <div className="form-field full"><label>Initial Assessment</label><input className="input" value={form.initial_assessment} onChange={(e) => setForm({ ...form, initial_assessment: e.target.value })} /></div>
                 <div className="form-field full"><label>Nursing Notes (optional)</label><textarea className="textarea" rows="2" value={form.nursing_notes} onChange={(e) => setForm({ ...form, nursing_notes: e.target.value })} /></div>
                 <div className="form-field full">
@@ -187,9 +209,9 @@ export default function NursingView({ user, notify }) {
                 <button type="submit" className="btn btn-primary">Save &amp; Send to Doctor</button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </Modal>
     </>
   );
 }

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { apiFetch } from '../api.js';
+import { escHtml, printDocument } from '../printDoc.js';
 
 export default function ReportsView({ currency, clinicName, notify }) {
   const firstOfMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString().slice(0, 10);
@@ -36,6 +37,47 @@ export default function ReportsView({ currency, clinicName, notify }) {
     URL.revokeObjectURL(url);
   }
 
+  function printReportDoc() {
+    if (!report) return;
+    let html = '';
+    if (report.revenue?.length) {
+      html += `<h4>Financial Revenue (${escHtml(currency)})</h4><table><thead><tr><th>Date</th><th>Method</th><th>Total</th></tr></thead><tbody>` +
+        report.revenue.map((r) => `<tr><td>${escHtml(r.day)}</td><td>${escHtml(r.payment_method)}</td><td><strong>${Number(r.total).toLocaleString()}</strong></td></tr>`).join('') +
+        `</tbody></table>`;
+    }
+    if (report.cashier_reconciliation?.length) {
+      html += `<h4>Cashier Collection Reconciliation (${escHtml(currency)})</h4><table><thead><tr><th>Cashier</th><th>Method</th><th>Tx</th><th>Total</th></tr></thead><tbody>` +
+        report.cashier_reconciliation.map((c) => `<tr><td>${escHtml(c.cashier_name)}</td><td>${escHtml(c.payment_method)}</td><td>${c.tx_count}</td><td><strong>${Number(c.total).toLocaleString()}</strong></td></tr>`).join('') +
+        `</tbody></table>`;
+    }
+    if (report.outstanding_balances?.length) {
+      html += `<h4>Outstanding Patient Balances (${escHtml(currency)})</h4><table><thead><tr><th>Invoice</th><th>Patient</th><th>Balance</th></tr></thead><tbody>` +
+        report.outstanding_balances.map((o) => `<tr><td>${escHtml(o.invoice_no)}</td><td>${escHtml(o.patient_name)} (${escHtml(o.mrn)})</td><td><strong>${Number(o.balance).toLocaleString()}</strong></td></tr>`).join('') +
+        `</tbody></table>`;
+    }
+    if (report.visits?.length) {
+      html += `<h4>Visits by Department &amp; Status</h4><table><thead><tr><th>Department</th><th>Status</th><th>Count</th></tr></thead><tbody>` +
+        report.visits.map((v) => `<tr><td>${escHtml(v.department)}</td><td>${escHtml(v.status)}</td><td><strong>${v.total}</strong></td></tr>`).join('') +
+        `</tbody></table>`;
+    }
+    if (report.lab?.length) {
+      html += `<h4>Laboratory Performance</h4><table><thead><tr><th>Status</th><th>Count</th><th>Critical</th></tr></thead><tbody>` +
+        report.lab.map((l) => `<tr><td>${escHtml(l.status)}</td><td>${l.total}</td><td>${l.critical_count}</td></tr>`).join('') +
+        `</tbody></table>`;
+    }
+    if (report.pharmacy_consumption?.length) {
+      html += `<h4>Pharmacy Consumption (FEFO)</h4><table><thead><tr><th>Medication</th><th>Units Dispensed</th></tr></thead><tbody>` +
+        report.pharmacy_consumption.map((p) => `<tr><td>${escHtml(p.name)}</td><td><strong>${p.total_dispensed}</strong></td></tr>`).join('') +
+        `</tbody></table>`;
+    }
+    printDocument({
+      clinicName,
+      title: 'Operational, Clinical & Financial Report',
+      subtitle: `Period: ${from} to ${to}`,
+      bodyHtml: html || '<p>No report records found for the selected date range.</p>',
+    });
+  }
+
   return (
     <>
       <div className="card">
@@ -46,7 +88,7 @@ export default function ReportsView({ currency, clinicName, notify }) {
             <input type="date" className="input" style={{ width: 'auto' }} value={to} onChange={(e) => setTo(e.target.value)} />
             <button className="btn btn-primary" onClick={loadReports}>Generate</button>
             <button className="btn btn-secondary" onClick={exportCsv}>Export Excel (CSV)</button>
-            <button className="btn btn-secondary" onClick={() => window.print()}>Print / PDF</button>
+            <button className="btn btn-secondary" onClick={printReportDoc}>Print / PDF</button>
           </div>
         </div>
 

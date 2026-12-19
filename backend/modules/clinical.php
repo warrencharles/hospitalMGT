@@ -28,6 +28,11 @@ function handle_nursing(PDO $pdo, string $method, array $user): never
         $height = isset($body['height_cm']) && $body['height_cm'] !== '' ? (float)$body['height_cm'] : null;
         $bmi = ($weight && $height && $height > 0) ? round($weight / (($height / 100) * ($height / 100)), 2) : null;
 
+        if (array_key_exists('allergies', $body)) {
+            $pdo->prepare('UPDATE patients SET allergies = ? WHERE id = ?')->execute([trim((string)$body['allergies']), $enc['patient_id']]);
+            log_audit($pdo, $user, 'ALLERGIES_RECORDED', 'patients', (string)$enc['patient_id'], 'Allergies updated during nursing assessment');
+        }
+
         $extraVitals = isset($body['extra_vitals']) && is_array($body['extra_vitals']) ? json_encode($body['extra_vitals']) : '[]';
 
         $stmt = $pdo->prepare('INSERT INTO nursing_assessments (encounter_id, patient_id, bp_systolic, bp_diastolic, pulse_rate, respiratory_rate, temperature, spo2, weight_kg, height_cm, bmi, pain_score, triage_category, initial_assessment, nursing_notes, extra_vitals, recorded_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
@@ -144,8 +149,10 @@ function handle_lab(PDO $pdo, string $method, ?int $id, array $user): never
     if ($method === 'GET') {
         require_perm($user, 'lab.view');
         $status = trim((string)($_GET['status'] ?? ''));
-        $sql = "SELECT l.*, e.visit_no, p.mrn, p.full_name AS patient_name, u.full_name AS requested_by_name
+        $sql = "SELECT l.*, e.visit_no, p.mrn, p.full_name AS patient_name, u.full_name AS requested_by_name,
+                       ci.balance AS charge_balance, ci.invoice_no AS charge_invoice, ci.service_authorized AS charge_authorized, e.payment_category AS visit_category, e.visit_type AS visit_kind
                 FROM lab_requests l
+                LEFT JOIN invoices ci ON ci.id = l.invoice_id
                 JOIN encounters e ON e.id = l.encounter_id
                 JOIN patients p ON p.id = l.patient_id
                 LEFT JOIN users u ON u.id = l.requested_by
@@ -207,6 +214,8 @@ function handle_lab(PDO $pdo, string $method, ?int $id, array $user): never
             $user['uid'],
         ]);
         $newId = (int)$pdo->lastInsertId();
+        $invId = create_charge_invoice($pdo, $user, $enc, [service_charge($pdo, (int)$serviceId, $testName)]);
+        if ($invId) $pdo->prepare('UPDATE lab_requests SET invoice_id = ? WHERE id = ?')->execute([$invId, $newId]);
         log_audit($pdo, $user, 'LAB_REQUESTED', 'lab_requests', $reqNo, "$testName for visit {$enc['visit_no']}");
         bump_sync_rev($pdo);
         json_response($pdo->query("SELECT * FROM lab_requests WHERE id = $newId")->fetch(), 201);
@@ -217,6 +226,9 @@ function handle_lab(PDO $pdo, string $method, ?int $id, array $user): never
         $req = $pdo->query("SELECT * FROM lab_requests WHERE id = $id")->fetch();
         if (!$req) json_response(['error' => 'Lab request not found.'], 404);
 
+        if (trim((string)($body['status'] ?? $req['status'])) !== $req['status'] && !in_array((string)($body['status'] ?? ''), ['Cancelled'], true)) {
+            require_charge_cleared($pdo, isset($req['invoice_id']) ? (int)$req['invoice_id'] : null, (int)$req['encounter_id']);
+        }
         $amendReason = trim((string)($body['amendment_reason'] ?? ''));
         if ($req['status'] === 'Verified') {
             require_perm($user, 'lab.amend');
@@ -265,7 +277,7 @@ function handle_radiology(PDO $pdo, string $method, ?int $id, array $user): neve
 {
     if ($method === 'GET') {
         require_perm($user, 'radiology.view');
-        $rows = $pdo->query("SELECT r.*, e.visit_no, p.mrn, p.full_name AS patient_name, u.full_name AS requested_by_name FROM imaging_requests r JOIN encounters e ON e.id = r.encounter_id JOIN patients p ON p.id = r.patient_id LEFT JOIN users u ON u.id = r.requested_by ORDER BY r.id DESC LIMIT 150")->fetchAll();
+        $rows = $pdo->query("SELECT r.*, e.visit_no, p.mrn, p.full_name AS patient_name, u.full_name AS requested_by_name, ci.balance AS charge_balance, ci.invoice_no AS charge_invoice, ci.service_authorized AS charge_authorized, e.payment_category AS visit_category, e.visit_type AS visit_kind FROM imaging_requests r LEFT JOIN invoices ci ON ci.id = r.invoice_id JOIN encounters e ON e.id = r.encounter_id JOIN patients p ON p.id = r.patient_id LEFT JOIN users u ON u.id = r.requested_by ORDER BY r.id DESC LIMIT 150")->fetchAll();
         $isRad = has_perm($user, 'radiology.process');
         foreach ($rows as &$row) {
             $row['is_final'] = $row['status'] === 'Verified';
@@ -332,6 +344,8 @@ function handle_radiology(PDO $pdo, string $method, ?int $id, array $user): neve
             $user['uid'],
         ]);
         $newId = (int)$pdo->lastInsertId();
+        $invId = create_charge_invoice($pdo, $user, $enc, [service_charge($pdo, (int)$serviceId, $examName)]);
+        if ($invId) $pdo->prepare('UPDATE imaging_requests SET invoice_id = ? WHERE id = ?')->execute([$invId, $newId]);
         log_audit($pdo, $user, 'RADIOLOGY_REQUESTED', 'imaging_requests', $reqNo, "$examName for {$enc['visit_no']}");
         bump_sync_rev($pdo);
         json_response($pdo->query("SELECT * FROM imaging_requests WHERE id = $newId")->fetch(), 201);
@@ -342,6 +356,9 @@ function handle_radiology(PDO $pdo, string $method, ?int $id, array $user): neve
         $req = $pdo->query("SELECT * FROM imaging_requests WHERE id = $id")->fetch();
         if (!$req) json_response(['error' => 'Imaging request not found.'], 404);
 
+        if (trim((string)($body['status'] ?? $req['status'])) !== $req['status'] && !in_array((string)($body['status'] ?? ''), ['Cancelled'], true)) {
+            require_charge_cleared($pdo, isset($req['invoice_id']) ? (int)$req['invoice_id'] : null, (int)$req['encounter_id']);
+        }
         $amendReason = trim((string)($body['amendment_reason'] ?? ''));
         if ($req['status'] === 'Verified') {
             require_perm($user, 'radiology.amend');

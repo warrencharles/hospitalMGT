@@ -57,11 +57,11 @@ function handle_patients(PDO $pdo, string $method, ?int $id, array $user): never
         $q = trim((string)($_GET['q'] ?? ''));
         if ($q !== '') {
             $like = '%' . $q . '%';
-            $stmt = $pdo->prepare('SELECT * FROM patients WHERE full_name LIKE ? OR mrn LIKE ? OR phone LIKE ? OR national_id LIKE ? ORDER BY id DESC LIMIT 100');
-            $stmt->execute([$like, $like, $like, $like]);
+            $stmt = $pdo->prepare('SELECT * FROM patients WHERE merged_into IS NULL AND (full_name LIKE ? OR mrn LIKE ? OR phone LIKE ? OR national_id LIKE ? OR id IN (SELECT patient_id FROM mrn_aliases WHERE old_mrn LIKE ?)) ORDER BY id DESC LIMIT 100');
+            $stmt->execute([$like, $like, $like, $like, $like]);
             json_response($stmt->fetchAll());
         }
-        json_response($pdo->query('SELECT * FROM patients ORDER BY id DESC LIMIT 200')->fetchAll());
+        json_response($pdo->query('SELECT * FROM patients WHERE merged_into IS NULL ORDER BY id DESC LIMIT 200')->fetchAll());
     }
 
     $body = read_json_body();
@@ -246,8 +246,11 @@ function handle_encounters(PDO $pdo, string $method, ?int $id, array $user): nev
         $patientId = (int)($body['patient_id'] ?? 0);
         if ($patientId <= 0) json_response(['error' => 'Patient is required to create a visit.'], 400);
 
+        $pt = $pdo->query("SELECT payment_category FROM patients WHERE id = $patientId AND merged_into IS NULL")->fetch();
+        if (!$pt) json_response(['error' => 'Patient not found.'], 404);
+        $visitCategory = trim((string)($body['payment_category'] ?? '')) ?: ($pt['payment_category'] ?: 'Cash');
         $visitNo = next_ref($pdo, 'VIS', 'encounters');
-        $approvalStatus = trim((string)($body['approval_status'] ?? 'Pending Approval'));
+        $approvalStatus = 'Pending Approval';
         $stmt = $pdo->prepare('INSERT INTO encounters (visit_no, patient_id, department, doctor_id, visit_type, payment_category, chief_reason, status, approval_status, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
         $stmt->execute([
             $visitNo,
@@ -255,7 +258,7 @@ function handle_encounters(PDO $pdo, string $method, ?int $id, array $user): nev
             trim((string)($body['department'] ?? 'General Outpatient')),
             !empty($body['doctor_id']) ? (int)$body['doctor_id'] : null,
             trim((string)($body['visit_type'] ?? 'Outpatient')),
-            trim((string)($body['payment_category'] ?? 'Cash')),
+            $visitCategory,
             trim((string)($body['chief_reason'] ?? '')),
             trim((string)($body['status'] ?? 'Registered')),
             $approvalStatus,
@@ -272,19 +275,23 @@ function handle_encounters(PDO $pdo, string $method, ?int $id, array $user): nev
     }
 
     if (($method === 'PATCH' || $method === 'PUT') && $id !== null) {
-        require_perm($user, 'visits.update');
+        require_perm($user, 'visits.update', 'billing.collect_payment', 'billing.approve_adjustment');
+        $canUpdateVisit = has_perm($user, 'visits.update');
         $existing = $pdo->prepare('SELECT * FROM encounters WHERE id = ?');
         $existing->execute([$id]);
         $enc = $existing->fetch();
         if (!$enc) json_response(['error' => 'Visit not found.'], 404);
 
-        $newStatus = trim((string)($body['status'] ?? $enc['status']));
+        $newStatus = $canUpdateVisit ? trim((string)($body['status'] ?? $enc['status'])) : $enc['status'];
         $newApproval = trim((string)($body['approval_status'] ?? $enc['approval_status']));
+        if ($newApproval === 'Approved' && $enc['approval_status'] !== 'Approved') {
+            require_perm($user, 'billing.collect_payment', 'billing.approve_adjustment');
+        }
         $completedAt = $newStatus === 'Completed' ? ($enc['completed_at'] ?: date('Y-m-d H:i:s')) : $enc['completed_at'];
         $stmt = $pdo->prepare('UPDATE encounters SET department = ?, doctor_id = ?, status = ?, approval_status = ?, completed_at = ? WHERE id = ?');
         $stmt->execute([
-            trim((string)($body['department'] ?? $enc['department'])),
-            isset($body['doctor_id']) ? ((int)$body['doctor_id'] ?: null) : $enc['doctor_id'],
+            $canUpdateVisit ? trim((string)($body['department'] ?? $enc['department'])) : $enc['department'],
+            ($canUpdateVisit && isset($body['doctor_id'])) ? ((int)$body['doctor_id'] ?: null) : $enc['doctor_id'],
             $newStatus,
             $newApproval,
             $completedAt,
@@ -425,10 +432,24 @@ function handle_invoices(PDO $pdo, string $method, ?int $id, array $user): never
         if (!$inv) json_response(['error' => 'Invoice not found.'], 404);
 
         $action = trim((string)($body['action'] ?? 'payment'));
+        if ($action === 'authorize') {
+            require_perm($user, 'billing.collect_payment', 'billing.approve_adjustment');
+            $why = trim((string)($body['reason'] ?? ''));
+            if (strlen($why) < 5) json_response(['error' => 'A reason is required to authorise service before payment.'], 400);
+            $pdo->prepare('UPDATE invoices SET service_authorized = 1, authorized_by = ?, authorized_reason = ? WHERE id = ?')->execute([$user['uid'], $why, $id]);
+            if (!empty($inv['encounter_id'])) {
+                $pdo->prepare("UPDATE encounters SET approval_status = 'Approved' WHERE id = ?")->execute([$inv['encounter_id']]);
+                $pdo->prepare("UPDATE patients SET status = 'Active' WHERE id = ?")->execute([$inv['patient_id']]);
+            }
+            log_audit($pdo, $user, 'SERVICE_AUTHORIZED_UNPAID', 'invoices', (string)$id, "{$inv['invoice_no']}: $why");
+            bump_sync_rev($pdo);
+            json_response(['ok' => true]);
+        }
         if ($action === 'payment') {
             require_perm($user, 'billing.collect_payment');
             $amount = (float)($body['amount'] ?? 0);
             if ($amount <= 0) json_response(['error' => 'Payment amount must be positive.'], 400);
+            if ($amount > (float)$inv['balance'] + 0.01) json_response(['error' => 'Payment exceeds the outstanding balance of ' . number_format((float)$inv['balance']) . '.'], 400);
             $receiptNo = next_ref($pdo, 'RCP', 'payments');
             $pMethod = trim((string)($body['payment_method'] ?? 'Cash'));
 
@@ -441,9 +462,11 @@ function handle_invoices(PDO $pdo, string $method, ?int $id, array $user): never
             $pdo->prepare('UPDATE invoices SET paid_amount = ?, balance = ?, status = ? WHERE id = ?')->execute([$newPaid, $newBalance, $newStatus, $id]);
 
             // Auto-approve patient & visit upon payment so Nursing/Triage receives the patient
-            $pdo->prepare("UPDATE patients SET status = 'Active' WHERE id = ?")->execute([$inv['patient_id']]);
-            if (!empty($inv['encounter_id'])) {
-                $pdo->prepare("UPDATE encounters SET approval_status = 'Approved' WHERE id = ?")->execute([$inv['encounter_id']]);
+            if ($newStatus === 'Paid') {
+                $pdo->prepare("UPDATE patients SET status = 'Active' WHERE id = ?")->execute([$inv['patient_id']]);
+                if (!empty($inv['encounter_id'])) {
+                    $pdo->prepare("UPDATE encounters SET approval_status = 'Approved' WHERE id = ?")->execute([$inv['encounter_id']]);
+                }
             }
 
             log_audit($pdo, $user, 'PAYMENT_RECEIVED', 'payments', $receiptNo, "Invoice {$inv['invoice_no']} paid $amount via $pMethod (Patient Approved)");

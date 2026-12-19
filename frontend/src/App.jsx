@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { apiFetch, clearAuth, getSavedUser, getToken, hasPerm, saveAuth } from './api.js';
 import { useRealtimeSync } from './useRealtimeSync.js';
+import Modal from './Modal.jsx';
 import LoginView from './components/LoginView.jsx';
 import DashboardView from './components/DashboardView.jsx';
 import RegistrationVisitsView from './components/RegistrationVisitsView.jsx';
@@ -18,6 +19,8 @@ import MyAccountView from './components/MyAccountView.jsx';
 import SystemOverviewView from './components/SystemOverviewView.jsx';
 import SecurityView from './components/SecurityView.jsx';
 import BackupView from './components/BackupView.jsx';
+import ApprovalsView from './components/ApprovalsView.jsx';
+import { useConfirm } from './confirm.jsx';
 
 const ICONS = {
   dashboard: 'M3 13h8V3H3v10zm0 8h8v-6H3v6zm10 0h8V11h-8v10zm0-18v6h8V3h-8z',
@@ -29,6 +32,7 @@ const ICONS = {
   radiology: 'M4 4h16v16H4zM8 9h8M8 13h8M8 17h5',
   pharmacy: 'M10.5 20.5l-7-7a4.9 4.9 0 0 1 7-7l7 7a4.9 4.9 0 0 1-7 7zM8.5 8.5l7 7',
   reports: 'M5 21V10M12 21V4M19 21v-8',
+  approvals: 'M9 11l3 3 8-8M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h9',
   audit: 'M9 12l2 2 4-4M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z',
   users: 'M17 21v-2a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v2M10 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM21 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8',
   security: 'M7 11V7a5 5 0 0 1 10 0v4M5 11h14v10H5z',
@@ -75,7 +79,8 @@ const NAV_GROUPS = [
   {
     title: 'Finance, Reports & Audit',
     items: [
-      { id: 'billing', label: 'Billing & Payments', perms: ['billing.create_invoice', 'billing.collect_payment', 'billing.approve_adjustment', 'services.manage', 'reports.reconciliation'] },
+      { id: 'approvals', label: 'Approvals', perms: ['billing.approve_adjustment', 'pharmacy.approve_adjustment', 'admin.access_approve', 'patients.approve_merge'] },
+      { id: 'billing', label: 'Billing & Payments', perms: ['billing.create_invoice', 'billing.collect_payment', 'billing.claims_pay', 'billing.approve_adjustment', 'services.manage', 'reports.reconciliation'] },
       { id: 'reports', label: 'Reports', perms: ['reports.operational', 'reports.clinical', 'reports.financial', 'billing.personal_report'] },
       { id: 'audit', label: 'Audit Trail', perms: ['audit.view'] },
     ],
@@ -94,6 +99,7 @@ const NAV_GROUPS = [
 const ACCOUNT_ITEM = { id: 'account', label: 'My Account', perms: null };
 
 export default function App() {
+  const confirm = useConfirm();
   const [user, setUser] = useState(() => (getToken() ? getSavedUser() : null));
   const [activeTab, setActiveTab] = useState('dashboard');
   const [menuOpen, setMenuOpen] = useState(false);
@@ -107,6 +113,7 @@ export default function App() {
   });
   const [notifications, setNotifications] = useState([]);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [pendingApprovals, setPendingApprovals] = useState(0);
 
   function loadClinicAndAlerts() {
     apiFetch('/api/health')
@@ -117,6 +124,9 @@ export default function App() {
     if (getToken()) {
       apiFetch('/api/notifications')
         .then((n) => setNotifications(Array.isArray(n) ? n : []))
+        .catch(() => {});
+      apiFetch('/api/approvals')
+        .then((c) => setPendingApprovals(Object.values(c || {}).reduce((a, b) => a + b, 0)))
         .catch(() => {});
     }
   }
@@ -144,7 +154,7 @@ export default function App() {
       });
   }, []);
 
-  useRealtimeSync(loadClinicAndAlerts, 4000);
+  useRealtimeSync(loadClinicAndAlerts, 1500);
 
   function notify(msg) {
     setToast(msg);
@@ -161,6 +171,8 @@ export default function App() {
   }
 
   async function handleLogout() {
+    const ok = await confirm({ title: 'Sign out?', message: 'Any unsaved entries on this screen will be lost.', confirmLabel: 'Sign out' });
+    if (!ok) return;
     try {
       await apiFetch('/api/logout', { method: 'POST', body: '{}' });
     } catch {
@@ -235,6 +247,7 @@ export default function App() {
                 <button key={item.id} className={`nav-item ${activeTab === item.id ? 'active' : ''}`} onClick={() => selectTab(item.id)}>
                   <Icon name={item.id} />
                   {item.id === 'registration' && !registrar ? 'Patient Records' : item.label}
+                  {item.id === 'approvals' && pendingApprovals > 0 && <span className="count-pill" style={{ marginLeft: 'auto' }}>{pendingApprovals}</span>}
                 </button>
               ))}
             </div>
@@ -307,7 +320,7 @@ export default function App() {
             <SystemOverviewView user={user} notify={notify} goTo={selectTab} />
           )}
           {activeTab === 'dashboard' && !isSystemAdmin && (
-            <DashboardView user={user} currency={clinicInfo.currency} notify={notify} />
+            <DashboardView user={user} currency={clinicInfo.currency} notify={notify} goTo={selectTab} />
           )}
           {activeTab === 'registration' && <RegistrationVisitsView user={user} notify={notify} />}
           {activeTab === 'billing' && (
@@ -321,6 +334,7 @@ export default function App() {
           {activeTab === 'reports' && <ReportsView currency={clinicInfo.currency} clinicName={clinicInfo.clinic_name} notify={notify} />}
           {activeTab === 'users' && <UsersView currentUser={user} notify={notify} />}
           {activeTab === 'audit' && <AuditTrailView currentUser={user} notify={notify} />}
+          {activeTab === 'approvals' && <ApprovalsView user={user} currency={clinicInfo.currency} notify={notify} onChange={loadClinicAndAlerts} />}
           {activeTab === 'security' && <SecurityView currentUser={user} notify={notify} />}
           {activeTab === 'backup' && <BackupView currentUser={user} notify={notify} />}
           {activeTab === 'settings' && <SystemSettingsView currentUser={user} notify={notify} />}
@@ -328,26 +342,21 @@ export default function App() {
         </main>
       </div>
 
-      {emModal && (
-        <div className="modal-backdrop">
-          <div className="modal" style={{ maxWidth: 440 }}>
-            <h3 style={{ marginTop: 0 }}>Audited Emergency Clinical Access</h3>
-            <p style={{ fontSize: 13, color: 'var(--muted)' }}>
-              Grants temporary 60-minute cross-department clinical access. This action is logged in the immutable audit trail.
-            </p>
-            <form onSubmit={requestEmergencyAccess}>
-              <div className="form-field">
-                <label>Clinical Emergency Reason *</label>
-                <textarea className="textarea" rows="2" value={emReason} onChange={(e) => setEmReason(e.target.value)} required />
-              </div>
-              <div className="modal-actions">
-                <button type="button" className="btn btn-secondary" onClick={() => setEmModal(false)}>Cancel</button>
-                <button type="submit" className="btn btn-danger">Activate Emergency Access</button>
-              </div>
-            </form>
+      <Modal isOpen={emModal} onClose={() => setEmModal(false)} title="Audited Emergency Clinical Access" maxWidth={440}>
+        <p style={{ fontSize: 13, color: 'var(--muted)', marginTop: 0 }}>
+          Grants temporary 60-minute cross-department clinical access. This action is logged in the immutable audit trail.
+        </p>
+        <form onSubmit={requestEmergencyAccess}>
+          <div className="form-field">
+            <label>Clinical Emergency Reason *</label>
+            <textarea className="textarea" rows="2" value={emReason} onChange={(e) => setEmReason(e.target.value)} required />
           </div>
-        </div>
-      )}
+          <div className="modal-actions">
+            <button type="button" className="btn btn-secondary" onClick={() => setEmModal(false)}>Cancel</button>
+            <button type="submit" className="btn btn-danger">Activate Emergency Access</button>
+          </div>
+        </form>
+      </Modal>
 
       {toast && <div className="toast no-print">{toast}</div>}
     </div>

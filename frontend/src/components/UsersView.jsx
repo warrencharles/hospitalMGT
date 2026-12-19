@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
+import { useConfirm } from '../confirm.jsx';
 import { apiFetch, hasPerm } from '../api.js';
+import Modal from '../Modal.jsx';
 
 const ROLES = [
   ['system_admin', 'System Administrator'],
@@ -27,6 +29,7 @@ const DEPARTMENTS = [
 ];
 
 export default function UsersView({ currentUser, notify }) {
+  const confirm = useConfirm();
   const [tab, setTab] = useState('users');
   const [users, setUsers] = useState([]);
   const [rolesMatrix, setRolesMatrix] = useState([]);
@@ -80,6 +83,13 @@ export default function UsersView({ currentUser, notify }) {
   }
 
   async function toggleUserActive(u) {
+    const ok = await confirm({
+      title: u.is_active ? `Suspend ${u.full_name}?` : `Reactivate ${u.full_name}?`,
+      message: u.is_active ? 'They will be signed out and unable to sign in until reactivated.' : 'They will be able to sign in again.',
+      confirmLabel: u.is_active ? 'Suspend account' : 'Reactivate',
+      tone: u.is_active ? 'danger' : 'primary',
+    });
+    if (!ok) return;
     try {
       await apiFetch(`/api/users/${u.id}`, {
         method: 'PATCH',
@@ -291,10 +301,13 @@ export default function UsersView({ currentUser, notify }) {
         </div>
       )}
 
-      {editUser && (
-        <div className="modal-backdrop">
-          <div className="modal">
-            <h3 style={{ marginTop: 0 }}>Manage Access — {editUser.full_name} ({editUser.username})</h3>
+      <Modal
+        isOpen={Boolean(editUser)}
+        onClose={() => setEditUser(null)}
+        title={editUser ? `Manage Access — ${editUser.full_name} (${editUser.username})` : ''}
+      >
+        {editUser && (
+          <>
             <form onSubmit={saveRolesAndDept}>
               <div className="form-field" style={{ marginBottom: 12 }}>
                 <label>Department Restriction</label>
@@ -363,9 +376,9 @@ export default function UsersView({ currentUser, notify }) {
             <div className="modal-actions">
               <button type="button" className="btn btn-secondary" onClick={() => setEditUser(null)}>Close</button>
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </Modal>
     </>
   );
 }

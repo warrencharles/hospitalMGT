@@ -28,6 +28,10 @@ function ensure_system_tables(PDO $pdo): void
             created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
         );
     ");
+    add_column_if_missing($pdo, 'lab_requests', 'ack_by', 'INTEGER DEFAULT NULL');
+    add_column_if_missing($pdo, 'lab_requests', 'ack_at', 'TEXT DEFAULT NULL');
+    add_column_if_missing($pdo, 'imaging_requests', 'ack_by', 'INTEGER DEFAULT NULL');
+    add_column_if_missing($pdo, 'imaging_requests', 'ack_at', 'TEXT DEFAULT NULL');
     add_column_if_missing($pdo, 'users', 'failed_attempts', 'INTEGER NOT NULL DEFAULT 0');
     add_column_if_missing($pdo, 'users', 'locked_until', 'INTEGER NOT NULL DEFAULT 0');
 }
@@ -222,4 +226,54 @@ function handle_system(PDO $pdo, string $method, array $segments, array $user): 
     }
 
     json_response(['error' => 'Endpoint not found.'], 404);
+}
+
+function approvals_pending_counts(PDO $pdo, array $user): array
+{
+    $out = [];
+    if (has_perm($user, 'billing.approve_adjustment')) {
+        $out['billing'] = (int)$pdo->query("SELECT COUNT(*) FROM adjustment_requests WHERE status = 'Pending' AND requested_by != " . (int)$user['uid'])->fetchColumn();
+    }
+    if (has_perm($user, 'pharmacy.approve_adjustment')) {
+        $out['stock'] = (int)$pdo->query("SELECT COUNT(*) FROM stock_adjustment_requests WHERE status = 'Pending' AND requested_by != " . (int)$user['uid'])->fetchColumn();
+    }
+    if (has_perm($user, 'admin.access_approve')) {
+        $out['access'] = (int)$pdo->query("SELECT COUNT(*) FROM access_requests WHERE status = 'Pending' AND requested_by != " . (int)$user['uid'])->fetchColumn();
+    }
+    if (has_perm($user, 'patients.approve_merge')) {
+        $out['merge'] = (int)$pdo->query("SELECT COUNT(*) FROM patient_merge_requests WHERE status = 'Pending' AND requested_by != " . (int)$user['uid'])->fetchColumn();
+    }
+    return $out;
+}
+
+function handle_acknowledge(PDO $pdo, array $segments, array $user): never
+{
+    require_perm($user, 'consultation.write');
+    $kind = $segments[1] ?? '';
+    $id = (int)($segments[2] ?? 0);
+    $table = $kind === 'lab' ? 'lab_requests' : ($kind === 'radiology' ? 'imaging_requests' : '');
+    if ($table === '' || $id <= 0) json_response(['error' => 'Invalid acknowledgement request.'], 400);
+    $row = $pdo->query("SELECT id, is_critical, ack_at FROM $table WHERE id = $id")->fetch();
+    if (!$row || (int)$row['is_critical'] !== 1) json_response(['error' => 'No critical result to acknowledge.'], 404);
+    if ($row['ack_at']) json_response(['ok' => true]);
+    $pdo->prepare("UPDATE $table SET ack_by = ?, ack_at = ? WHERE id = ?")->execute([$user['uid'], date('Y-m-d H:i:s'), $id]);
+    log_audit($pdo, $user, 'CRITICAL_RESULT_ACKNOWLEDGED', $table, (string)$id, 'Critical result acknowledged by clinician');
+    bump_sync_rev($pdo);
+    json_response(['ok' => true]);
+}
+
+function handle_statement(PDO $pdo, ?int $patientId, array $user): never
+{
+    require_perm($user, 'billing.collect_payment', 'billing.create_invoice', 'reports.reconciliation');
+    if (!$patientId) json_response(['error' => 'Patient is required.'], 400);
+    $p = $pdo->prepare('SELECT id, mrn, full_name, phone, payment_category FROM patients WHERE id = ?');
+    $p->execute([$patientId]);
+    $patient = $p->fetch();
+    if (!$patient) json_response(['error' => 'Patient not found.'], 404);
+    $inv = $pdo->prepare('SELECT invoice_no, created_at, total_amount, paid_amount, balance, status FROM invoices WHERE patient_id = ? ORDER BY id ASC');
+    $inv->execute([$patientId]);
+    $pay = $pdo->prepare('SELECT receipt_no, created_at, amount, payment_method, tx_type FROM payments WHERE patient_id = ? ORDER BY id ASC');
+    $pay->execute([$patientId]);
+    log_audit($pdo, $user, 'STATEMENT_GENERATED', 'patients', (string)$patientId, 'Patient payment statement generated');
+    json_response(['patient' => $patient, 'invoices' => $inv->fetchAll(), 'payments' => $pay->fetchAll(), 'generated_at' => date('Y-m-d H:i:s')]);
 }

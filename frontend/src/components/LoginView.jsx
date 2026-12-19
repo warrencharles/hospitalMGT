@@ -1,6 +1,20 @@
 import { useState } from 'react';
 import { apiFetch } from '../api.js';
 
+const DEMO_ACCOUNTS = [
+  ['System Admin', 'admin', 'admin123'],
+  ['Hospital Admin', 'director', 'director123'],
+  ['Reception', 'reception', 'reception123'],
+  ['Cashier', 'cashier', 'cashier123'],
+  ['Nurse', 'nurse', 'nurse123'],
+  ['Doctor', 'doctor', 'doctor123'],
+  ['Lab', 'lab', 'lab123'],
+  ['Radiology', 'radiology', 'rad123'],
+  ['Pharmacy', 'pharmacy', 'pharm123'],
+  ['Accountant', 'accountant', 'acc123'],
+  ['Auditor', 'auditor', 'audit123'],
+];
+
 export default function LoginView({ onLogin }) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -66,6 +80,25 @@ export default function LoginView({ onLogin }) {
             {loading ? 'Signing in...' : 'Sign In'}
           </button>
         </form>
+
+        <details className="demo-details">
+          <summary>Staff Test Accounts</summary>
+          <div className="demo-pills">
+            {DEMO_ACCOUNTS.map(([label, u, p]) => (
+              <button
+                key={u}
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => {
+                  setUsername(u);
+                  setPassword(p);
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </details>
 
       </div>
     </div>

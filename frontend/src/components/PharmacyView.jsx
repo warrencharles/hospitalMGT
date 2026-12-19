@@ -1,8 +1,12 @@
 import { useEffect, useState } from 'react';
+import { awaitingPayment } from '../charge.js';
+import { useConfirm } from '../confirm.jsx';
 import { apiFetch, hasPerm } from '../api.js';
 import { useRealtimeSync } from '../useRealtimeSync.js';
+import Modal from '../Modal.jsx';
 
 export default function PharmacyView({ user, currency, notify }) {
+  const confirm = useConfirm();
   const [tab, setTab] = useState('rx');
   const [prescriptions, setPrescriptions] = useState([]);
   const [drugs, setDrugs] = useState([]);
@@ -10,6 +14,7 @@ export default function PharmacyView({ user, currency, notify }) {
   const [adjustments, setAdjustments] = useState([]);
   const [adjModal, setAdjModal] = useState(false);
   const [adjForm, setAdjForm] = useState({ batch_id: '', qty_delta: '', reason: '' });
+  const [subModal, setSubModal] = useState(null);
   const [dispenseModal, setDispenseModal] = useState(null);
   const [dispForm, setDispForm] = useState({ status: 'Fully dispensed', qty_override: '', pharmacist_remarks: '' });
   const [stockModal, setStockModal] = useState(false);
@@ -52,6 +57,13 @@ export default function PharmacyView({ user, currency, notify }) {
 
   async function submitDispense(e) {
     e.preventDefault();
+    const ok = await confirm({
+      title: dispForm.status === 'Not dispensed' ? 'Mark as not dispensed?' : 'Confirm dispensing?',
+      message: dispForm.status === 'Not dispensed' ? 'The prescription will be closed without issuing medicine.' : `Stock is deducted using First Expiry, First Out for ${dispenseModal.patient_name}. This cannot be undone.`,
+      confirmLabel: dispForm.status === 'Not dispensed' ? 'Mark not dispensed' : 'Dispense',
+      tone: dispForm.status === 'Not dispensed' ? 'danger' : 'primary',
+    });
+    if (!ok) return;
     try {
       await apiFetch(`/api/pharmacy/prescriptions/${dispenseModal.id}`, {
         method: 'PATCH',
@@ -63,6 +75,18 @@ export default function PharmacyView({ user, currency, notify }) {
       });
       notify(`Prescription ${dispenseModal.rx_no} — ${dispForm.status}`);
       setDispenseModal(null);
+      loadAll();
+    } catch (err) {
+      notify(err.message);
+    }
+  }
+
+  async function submitSub(e) {
+    e.preventDefault();
+    try {
+      await apiFetch('/api/substitutions', { method: 'POST', body: JSON.stringify({ item_id: subModal.item.id, substitute_drug_id: Number(subModal.drug_id), reason: subModal.reason }) });
+      notify('Substitution sent to the prescriber for approval');
+      setSubModal(null);
       loadAll();
     } catch (err) {
       notify(err.message);
@@ -101,6 +125,8 @@ export default function PharmacyView({ user, currency, notify }) {
   }
 
   async function decideStockAdj(id, status) {
+    const ok = await confirm({ title: `${status === 'Approved' ? 'Approve' : 'Reject'} this stock adjustment?`, confirmLabel: status, tone: status === 'Rejected' ? 'danger' : 'primary' });
+    if (!ok) return;
     try {
       await apiFetch(`/api/pharmacy/stock-adjustments/${id}`, {
         method: 'PATCH',
@@ -141,12 +167,18 @@ export default function PharmacyView({ user, currency, notify }) {
                 ) : (
                   prescriptions.map((rx) => (
                     <tr key={rx.id}>
-                      <td><strong>{rx.rx_no}</strong></td>
+                      <td><strong>{rx.rx_no}</strong>{awaitingPayment(rx) && rx.status !== 'Fully dispensed' && <div><span className="badge badge-warning">Awaiting payment</span></div>}</td>
                       <td><strong>{rx.patient_name}</strong><div style={{ fontSize: 11, color: 'var(--muted)' }}>{rx.mrn} · {rx.visit_no}</div></td>
                       <td>
                         {(rx.items || []).map((it) => (
                           <div key={it.id} style={{ fontSize: 12 }}>
                             {it.drug_name} — {it.dosage} {it.route || ''} {it.frequency} ({it.qty_dispensed}/{it.qty_prescribed})
+                            {it.sub_status === 'Pending' && <span className="badge badge-warning" style={{ marginLeft: 6 }}>Substitution pending</span>}
+                            {it.sub_status === 'Approved' && <span className="badge badge-info" style={{ marginLeft: 6 }} title={`Originally ${it.original_drug_name}`}>Substituted</span>}
+                            {it.sub_status === 'Rejected' && <span className="badge badge-danger" style={{ marginLeft: 6 }}>Substitution declined</span>}
+                            {hasPerm(user, 'pharmacy.dispense') && rx.status !== 'Fully dispensed' && rx.status !== 'Dispensed' && it.sub_status !== 'Pending' && (
+                              <button type="button" className="link-btn" onClick={() => setSubModal({ item: it, drug_id: '', reason: '' })}>Substitute</button>
+                            )}
                           </div>
                         ))}
                         {rx.pharmacist_remarks && <div style={{ fontSize: 11, color: 'var(--muted)' }}>Note: {rx.pharmacist_remarks}</div>}
@@ -248,11 +280,8 @@ export default function PharmacyView({ user, currency, notify }) {
         </div>
       )}
 
-      {adjModal && (
-        <div className="modal-backdrop">
-          <div className="modal">
-            <h3 style={{ marginTop: 0 }}>Request Stock Adjustment</h3>
-            <form onSubmit={submitStockAdjustment}>
+      <Modal isOpen={adjModal} onClose={() => setAdjModal(false)} title="Request Stock Adjustment">
+        <form onSubmit={submitStockAdjustment}>
               <div className="form-grid">
                 <div className="form-field full">
                   <label>Drug Batch *</label>
@@ -271,14 +300,40 @@ export default function PharmacyView({ user, currency, notify }) {
                 <button type="submit" className="btn btn-primary">Submit Request</button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+      </Modal>
 
-      {dispenseModal && (
-        <div className="modal-backdrop">
-          <div className="modal">
-            <h3 style={{ marginTop: 0 }}>Confirm Dispensing — {dispenseModal.rx_no}</h3>
+      <Modal isOpen={Boolean(subModal)} onClose={() => setSubModal(null)} title="Request Substitution" maxWidth={460}>
+        {subModal && (
+          <>
+            <p className="hint" style={{ marginTop: 0 }}>Prescribed: <strong>{subModal.item.drug_name}</strong>. The prescribing doctor must approve before you can dispense.</p>
+            <form onSubmit={submitSub}>
+              <div className="form-field">
+                <label>Substitute medicine *</label>
+                <select className="select" required value={subModal.drug_id} onChange={(e) => setSubModal({ ...subModal, drug_id: e.target.value })}>
+                  <option value="">Select medicine</option>
+                  {drugs.filter((d) => d.id !== subModal.item.drug_id).map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+                </select>
+              </div>
+              <div className="form-field">
+                <label>Reason *</label>
+                <textarea className="textarea" rows="2" required minLength={5} value={subModal.reason} onChange={(e) => setSubModal({ ...subModal, reason: e.target.value })} placeholder="e.g. Out of stock" />
+              </div>
+              <div className="modal-actions">
+                <button type="button" className="btn btn-secondary" onClick={() => setSubModal(null)}>Cancel</button>
+                <button type="submit" className="btn btn-primary">Send to Doctor</button>
+              </div>
+            </form>
+          </>
+        )}
+      </Modal>
+
+      <Modal
+        isOpen={Boolean(dispenseModal)}
+        onClose={() => setDispenseModal(null)}
+        title={dispenseModal ? `Confirm Dispensing — ${dispenseModal.rx_no}` : ''}
+      >
+        {dispenseModal && (
+          <>
             <p style={{ fontSize: 13, marginTop: 0 }}>
               Patient: <strong>{dispenseModal.patient_name}</strong> ({dispenseModal.mrn}) · Visit: {dispenseModal.visit_no}
             </p>
@@ -308,40 +363,35 @@ export default function PharmacyView({ user, currency, notify }) {
                 <button type="submit" className="btn btn-primary">Confirm Dispensing (FEFO)</button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </Modal>
 
-      {stockModal && (
-        <div className="modal-backdrop">
-          <div className="modal">
-            <h3 style={{ marginTop: 0 }}>Record Pharmacy Stock-In</h3>
-            <form onSubmit={submitStockIn}>
-              <div className="form-grid">
-                <div className="form-field full">
-                  <label>Medication *</label>
-                  <select className="select" value={stockForm.drug_id} onChange={(e) => setStockForm({ ...stockForm, drug_id: e.target.value })}>
-                    {drugs.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
-                  </select>
-                </div>
-                <div className="form-field">
-                  <label>Supplier</label>
-                  <select className="select" value={stockForm.supplier_id} onChange={(e) => setStockForm({ ...stockForm, supplier_id: e.target.value })}>
-                    {suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-                  </select>
-                </div>
-                <div className="form-field"><label>Batch Number *</label><input className="input" value={stockForm.batch_no} onChange={(e) => setStockForm({ ...stockForm, batch_no: e.target.value })} required /></div>
-                <div className="form-field"><label>Expiry Date *</label><input type="date" className="input" value={stockForm.expiry_date} onChange={(e) => setStockForm({ ...stockForm, expiry_date: e.target.value })} required /></div>
-                <div className="form-field"><label>Quantity *</label><input type="number" min="1" className="input" value={stockForm.quantity} onChange={(e) => setStockForm({ ...stockForm, quantity: e.target.value })} required /></div>
-              </div>
-              <div className="modal-actions">
-                <button type="button" className="btn btn-secondary" onClick={() => setStockModal(false)}>Cancel</button>
-                <button type="submit" className="btn btn-primary">Save Stock-In</button>
-              </div>
-            </form>
+      <Modal isOpen={stockModal} onClose={() => setStockModal(false)} title="Record Pharmacy Stock-In">
+        <form onSubmit={submitStockIn}>
+          <div className="form-grid">
+            <div className="form-field full">
+              <label>Medication *</label>
+              <select className="select" value={stockForm.drug_id} onChange={(e) => setStockForm({ ...stockForm, drug_id: e.target.value })}>
+                {drugs.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+              </select>
+            </div>
+            <div className="form-field">
+              <label>Supplier</label>
+              <select className="select" value={stockForm.supplier_id} onChange={(e) => setStockForm({ ...stockForm, supplier_id: e.target.value })}>
+                {suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+              </select>
+            </div>
+            <div className="form-field"><label>Batch Number *</label><input className="input" value={stockForm.batch_no} onChange={(e) => setStockForm({ ...stockForm, batch_no: e.target.value })} required /></div>
+            <div className="form-field"><label>Expiry Date *</label><input type="date" className="input" value={stockForm.expiry_date} onChange={(e) => setStockForm({ ...stockForm, expiry_date: e.target.value })} required /></div>
+            <div className="form-field"><label>Quantity *</label><input type="number" min="1" className="input" value={stockForm.quantity} onChange={(e) => setStockForm({ ...stockForm, quantity: e.target.value })} required /></div>
           </div>
-        </div>
-      )}
+          <div className="modal-actions">
+            <button type="button" className="btn btn-secondary" onClick={() => setStockModal(false)}>Cancel</button>
+            <button type="submit" className="btn btn-primary">Save Stock-In</button>
+          </div>
+        </form>
+      </Modal>
     </>
   );
 }

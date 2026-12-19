@@ -7,6 +7,7 @@ require_once __DIR__ . '/modules/registration_billing.php';
 require_once __DIR__ . '/modules/clinical.php';
 require_once __DIR__ . '/modules/pharmacy_admin.php';
 require_once __DIR__ . '/modules/system_admin.php';
+require_once __DIR__ . '/modules/workflow.php';
 
 ini_set('log_errors', '1');
 ini_set('display_errors', '0');
@@ -39,6 +40,9 @@ function handle_api_request(string $uriPath, string $method): void
 
     $pdo = get_db();
     ensure_system_tables($pdo);
+    ensure_workflow_tables($pdo);
+    ensure_claims_tables($pdo);
+    backfill_charges($pdo);
     $path = '/' . trim(substr($uriPath, strlen('/api')), '/');
     $segments = $path === '/' ? [] : explode('/', trim($path, '/'));
     $resource = $segments[0] ?? '';
@@ -231,7 +235,12 @@ function handle_api_request(string $uriPath, string $method): void
         $todayRevenue = (float)$pdo->query("SELECT COALESCE(SUM(amount), 0) FROM payments WHERE date(created_at) = '$today'")->fetchColumn();
         $unpaidBalance = (float)$pdo->query("SELECT COALESCE(SUM(balance), 0) FROM invoices WHERE balance > 0")->fetchColumn();
 
-        $queue = has_perm($currentUser, 'visits.view')
+        $showPatientsCount = has_perm($currentUser, 'patients.create') || has_perm($currentUser, 'nursing.view') || has_perm($currentUser, 'consultation.view') || has_perm($currentUser, 'audit.view');
+        $showVisitsToday = $showPatientsCount || has_perm($currentUser, 'reports.financial');
+        $showActiveQueue = has_perm($currentUser, 'visits.create') || has_perm($currentUser, 'nursing.view') || has_perm($currentUser, 'consultation.view') || has_perm($currentUser, 'audit.view');
+        $showFinance = has_perm($currentUser, 'billing.collect_payment') || has_perm($currentUser, 'reports.financial');
+
+        $queue = $showActiveQueue
             ? $pdo->query("SELECT e.*, p.mrn, p.full_name AS patient_name, u.full_name AS doctor_name FROM encounters e JOIN patients p ON p.id = e.patient_id LEFT JOIN users u ON u.id = e.doctor_id WHERE e.status != 'Completed' ORDER BY e.id DESC LIMIT 12")->fetchAll()
             : [];
         $recentLogs = has_perm($currentUser, 'audit.view')
@@ -240,15 +249,15 @@ function handle_api_request(string $uriPath, string $method): void
 
         json_response([
             'stats' => [
-                'total_patients' => has_perm($currentUser, 'patients.view') ? $totalPatients : null,
-                'today_visits' => has_perm($currentUser, 'visits.view') ? $todayVisits : null,
+                'total_patients' => $showPatientsCount ? $totalPatients : null,
+                'today_visits' => $showVisitsToday ? $todayVisits : null,
                 'waiting_triage' => has_perm($currentUser, 'nursing.view') ? $waitingTriage : null,
                 'waiting_doctor' => has_perm($currentUser, 'consultation.view') ? $waitingDoctor : null,
                 'pending_labs' => has_perm($currentUser, 'lab.view') ? $pendingLabs : null,
                 'pending_radiology' => has_perm($currentUser, 'radiology.view') ? $pendingRads : null,
                 'pending_rx' => has_perm($currentUser, 'pharmacy.view') ? $pendingRx : null,
-                'today_revenue' => (has_perm($currentUser, 'billing.view') || has_perm($currentUser, 'reports.financial')) ? $todayRevenue : null,
-                'unpaid_balance' => (has_perm($currentUser, 'billing.view') || has_perm($currentUser, 'reports.financial')) ? $unpaidBalance : null,
+                'today_revenue' => $showFinance ? $todayRevenue : null,
+                'unpaid_balance' => $showFinance ? $unpaidBalance : null,
             ],
             'active_queue' => $queue,
             'recent_activities' => $recentLogs,
@@ -269,7 +278,13 @@ function handle_api_request(string $uriPath, string $method): void
     if ($resource === 'radiology') handle_radiology($pdo, $method, $id, $currentUser);
     if ($resource === 'pharmacy') handle_pharmacy($pdo, $method, $sub, $id, $currentUser);
     if ($resource === 'reports' && $method === 'GET') handle_reports($pdo, $currentUser);
-    if ($resource === 'notifications' && $method === 'GET') handle_notifications($pdo);
+    if ($resource === 'notifications' && $method === 'GET') handle_notifications($pdo, $currentUser);
+    if ($resource === 'approvals' && $method === 'GET') json_response(approvals_pending_counts($pdo, $currentUser));
+    if ($resource === 'ack' && $method === 'POST') handle_acknowledge($pdo, $segments, $currentUser);
+    if ($resource === 'statement' && $method === 'GET') handle_statement($pdo, $id, $currentUser);
+    if ($resource === 'claims') handle_claims($pdo, $method, $id, $currentUser);
+    if ($resource === 'merge-requests') handle_merge_requests($pdo, $method, $id, $currentUser);
+    if ($resource === 'substitutions') handle_substitutions($pdo, $method, $id, $currentUser);
     if ($resource === 'system') handle_system($pdo, $method, $segments, $currentUser);
     if ($resource === 'users') handle_admin_users($pdo, $method, $id, $currentUser);
     if ($resource === 'settings') handle_settings($pdo, $method, $currentUser);

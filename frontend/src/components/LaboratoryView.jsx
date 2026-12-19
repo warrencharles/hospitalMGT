@@ -1,6 +1,10 @@
 import { useEffect, useState } from 'react';
+import { awaitingPayment } from '../charge.js';
+import { useConfirm } from '../confirm.jsx';
 import { apiFetch, hasPerm } from '../api.js';
+import { escHtml, printDocument } from '../printDoc.js';
 import { useRealtimeSync } from '../useRealtimeSync.js';
+import Modal from '../Modal.jsx';
 
 const LAB_BADGE = {
   Requested: 'badge-info',
@@ -12,6 +16,7 @@ const LAB_BADGE = {
 };
 
 export default function LaboratoryView({ user, clinicName, notify }) {
+  const confirm = useConfirm();
   const [requests, setRequests] = useState([]);
   const [editing, setEditing] = useState(null);
   const [report, setReport] = useState(null);
@@ -70,6 +75,10 @@ export default function LaboratoryView({ user, clinicName, notify }) {
 
   async function saveLab(e) {
     e.preventDefault();
+    if (form.status === 'Verified' && editing.status !== 'Verified') {
+      const ok = await confirm({ title: 'Verify and release this result?', message: `${editing.test_name} for ${editing.patient_name} becomes final and visible to the doctor. Later changes need an amendment reason.`, confirmLabel: 'Verify & release' });
+      if (!ok) return;
+    }
     try {
       await apiFetch(`/api/lab/${editing.id}`, {
         method: 'PATCH',
@@ -85,6 +94,39 @@ export default function LaboratoryView({ user, clinicName, notify }) {
     } catch (err) {
       notify(err.message);
     }
+  }
+
+  function printLabReport(r) {
+    printDocument({
+      clinicName,
+      title: 'Laboratory Investigation Report',
+      subtitle: `Request: ${r.request_no} · Visit: ${r.visit_no}`,
+      bodyHtml: `
+        <div class="kv-grid">
+          <div><strong>Patient:</strong> ${escHtml(r.patient_name)}</div>
+          <div><strong>MRN:</strong> ${escHtml(r.mrn)}</div>
+          <div><strong>Specimen:</strong> ${escHtml(r.specimen_type || '-')} (${escHtml(r.specimen_id || 'N/A')})</div>
+          <div><strong>Status:</strong> ${escHtml(r.status)}</div>
+        </div>
+        <table>
+          <thead><tr><th>Investigation</th><th>Method</th><th>Result</th><th>Flag</th><th>Reference Range</th></tr></thead>
+          <tbody>
+            <tr>
+              <td><strong>${escHtml(r.test_name)}</strong></td>
+              <td>${escHtml(r.test_method || '-')}</td>
+              <td><strong>${escHtml(r.result_value || 'Pending')} ${escHtml(r.unit || '')}</strong></td>
+              <td>${r.is_critical ? '<span class="badge badge-danger">CRITICAL</span>' : escHtml(r.abnormal_flag || 'Normal')}</td>
+              <td>${escHtml(r.reference_range || 'N/A')}</td>
+            </tr>
+          </tbody>
+        </table>
+        ${r.lab_remarks ? `<div class="box"><strong>Laboratory Comments:</strong><br/>${escHtml(r.lab_remarks)}</div>` : ''}
+        <div class="sig-row">
+          <div class="sig-box">Performed By (Lab Technologist)</div>
+          <div class="sig-box">Verified / Authorized By${r.verified_at ? ' (' + escHtml(r.verified_at) + ')' : ''}</div>
+        </div>
+      `,
+    });
   }
 
   return (
@@ -110,7 +152,7 @@ export default function LaboratoryView({ user, clinicName, notify }) {
               <tr key={r.id}>
                 <td><strong>{r.request_no}</strong></td>
                 <td><strong>{r.patient_name}</strong><div style={{ fontSize: 11, color: 'var(--muted)' }}>{r.mrn} · {r.visit_no}</div></td>
-                <td>{r.test_name} <div style={{ fontSize: 11, color: 'var(--muted)' }}>{r.priority}</div></td>
+                <td>{r.test_name} <div style={{ fontSize: 11, color: 'var(--muted)' }}>{r.priority}</div>{awaitingPayment(r) && r.status !== 'Verified' && <span className="badge badge-warning">Awaiting payment</span>}</td>
                 <td>{r.specimen_id ? `${r.specimen_type} (${r.specimen_id})` : '-'}</td>
                 <td>
                   {r.result_value ? <strong>{r.result_value} {r.unit}</strong> : '-'}
@@ -134,11 +176,18 @@ export default function LaboratoryView({ user, clinicName, notify }) {
         </table>
       </div>
 
-      {editing && (
-        <div className="modal-backdrop">
-          <div className="modal">
-            <h3 style={{ marginTop: 0 }}>{editing.request_no} — {editing.test_name}</h3>
-            <form onSubmit={saveLab}>
+      <Modal
+        isOpen={Boolean(editing)}
+        onClose={() => setEditing(null)}
+        title={editing ? `${editing.request_no} — ${editing.test_name}` : ''}
+      >
+        {editing && (
+          <form onSubmit={saveLab}>
+            {editing.clinical_notes && (
+              <div className="alert-warning" style={{ marginBottom: 12 }}>
+                <strong>Doctor&apos;s Clinical Indication:</strong> {editing.clinical_notes}
+              </div>
+            )}
               <div className="form-grid">
                 <div className="form-field"><label>Specimen Type</label><input className="input" value={form.specimen_type} onChange={(e) => setForm({ ...form, specimen_type: e.target.value })} /></div>
                 <div className="form-field"><label>Sample ID</label><input className="input" value={form.specimen_id} onChange={(e) => setForm({ ...form, specimen_id: e.target.value })} /></div>
@@ -200,16 +249,17 @@ export default function LaboratoryView({ user, clinicName, notify }) {
                 <button type="submit" className="btn btn-primary">Save Lab Update</button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+        )}
+      </Modal>
 
-      {report && (
-        <div className="modal-backdrop">
-          <div className="modal">
-            <h2 style={{ margin: '0 0 4px' }}>{clinicName} — Laboratory Report</h2>
-            <small style={{ color: 'var(--muted)' }}>Request: {report.request_no} · Visit: {report.visit_no}</small>
-            <hr />
+      <Modal
+        isOpen={Boolean(report)}
+        onClose={() => setReport(null)}
+        title={report ? `${clinicName} — Laboratory Report` : ''}
+      >
+        {report && (
+          <>
+            <p className="muted" style={{ marginTop: 0 }}>Request: {report.request_no} · Visit: {report.visit_no}</p>
             <p><strong>Patient:</strong> {report.patient_name} ({report.mrn})</p>
             <p><strong>Test:</strong> {report.test_name} {report.test_method ? `(${report.test_method})` : ''}</p>
             <p><strong>Specimen:</strong> {report.specimen_type} ({report.specimen_id || 'N/A'})</p>
@@ -219,11 +269,11 @@ export default function LaboratoryView({ user, clinicName, notify }) {
             <p><strong>Status:</strong> {report.status} {report.verified_at ? `(Verified: ${report.verified_at})` : ''}</p>
             <div className="modal-actions no-print">
               <button className="btn btn-secondary" onClick={() => setReport(null)}>Close</button>
-              <button className="btn btn-primary" onClick={() => window.print()}>Print Report</button>
+              <button className="btn btn-primary" onClick={() => printLabReport(report)}>Print Report</button>
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </Modal>
     </div>
   );
 }

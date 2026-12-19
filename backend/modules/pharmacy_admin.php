@@ -144,7 +144,7 @@ function handle_pharmacy(PDO $pdo, string $method, ?string $sub, ?int $id, array
     if ($sub === 'prescriptions') {
         if ($method === 'GET') {
             require_perm($user, 'pharmacy.view');
-            $rows = $pdo->query("SELECT pr.*, e.visit_no, p.mrn, p.full_name AS patient_name, u.full_name AS doctor_name FROM prescriptions pr JOIN encounters e ON e.id = pr.encounter_id JOIN patients p ON p.id = pr.patient_id LEFT JOIN users u ON u.id = pr.doctor_id ORDER BY pr.id DESC LIMIT 120")->fetchAll();
+            $rows = $pdo->query("SELECT pr.*, e.visit_no, p.mrn, p.full_name AS patient_name, u.full_name AS doctor_name, ci.balance AS charge_balance, ci.invoice_no AS charge_invoice, ci.service_authorized AS charge_authorized, e.payment_category AS visit_category, e.visit_type AS visit_kind FROM prescriptions pr LEFT JOIN invoices ci ON ci.id = pr.invoice_id JOIN encounters e ON e.id = pr.encounter_id JOIN patients p ON p.id = pr.patient_id LEFT JOIN users u ON u.id = pr.doctor_id ORDER BY pr.id DESC LIMIT 120")->fetchAll();
             foreach ($rows as &$r) {
                 $r['items'] = $pdo->query("SELECT * FROM prescription_items WHERE prescription_id = {$r['id']}")->fetchAll();
             }
@@ -188,6 +188,14 @@ function handle_pharmacy(PDO $pdo, string $method, ?string $sub, ?int $id, array
                     trim((string)($it['instructions'] ?? '')),
                 ]);
             }
+            $chargeItems = [];
+            foreach ($items as $it) {
+                $dId = (int)($it['drug_id'] ?? 0);
+                $drug = $dId > 0 ? $pdo->query("SELECT name, unit_price FROM drugs WHERE id = $dId")->fetch() : false;
+                if ($drug) $chargeItems[] = ['service_id' => null, 'description' => $drug['name'], 'qty' => max(1, (int)($it['qty_prescribed'] ?? 1)), 'unit_price' => (float)$drug['unit_price']];
+            }
+            $invId = create_charge_invoice($pdo, $user, $enc, $chargeItems);
+            if ($invId) $pdo->prepare('UPDATE prescriptions SET invoice_id = ? WHERE id = ?')->execute([$invId, $rxId]);
             log_audit($pdo, $user, 'PRESCRIPTION_CREATED', 'prescriptions', $rxNo, "Visit {$enc['visit_no']}");
             bump_sync_rev($pdo);
             json_response(['rx_no' => $rxNo, 'id' => $rxId], 201);
@@ -204,6 +212,11 @@ function handle_pharmacy(PDO $pdo, string $method, ?string $sub, ?int $id, array
 
             $body = read_json_body();
             $dispenseStatus = trim((string)($body['status'] ?? 'Fully dispensed'));
+            if ($dispenseStatus !== 'Not dispensed') {
+                $pending = (int)$pdo->query("SELECT COUNT(*) FROM prescription_items WHERE prescription_id = $id AND sub_status = 'Pending'")->fetchColumn();
+                if ($pending > 0) json_response(['error' => 'A medicine substitution is waiting for the prescriber. Resolve it before dispensing.'], 409);
+                require_charge_cleared($pdo, isset($rx['invoice_id']) ? (int)$rx['invoice_id'] : null, (int)$rx['encounter_id']);
+            }
             $remarks = trim((string)($body['pharmacist_remarks'] ?? ''));
 
             if ($dispenseStatus === 'Not dispensed') {
@@ -320,28 +333,52 @@ function handle_reports(PDO $pdo, array $user): never
     ]);
 }
 
-function handle_notifications(PDO $pdo): never
+function handle_notifications(PDO $pdo, array $user): never
 {
     $alerts = [];
 
-    $lowStock = $pdo->query("
-        SELECT d.name, d.reorder_level, COALESCE((SELECT SUM(b.quantity) FROM drug_batches b WHERE b.drug_id = d.id AND b.expiry_date >= date('now')), 0) AS stock
-        FROM drugs d
-        WHERE stock <= d.reorder_level
-    ")->fetchAll();
-    foreach ($lowStock as $ls) {
-        $alerts[] = ['type' => 'warning', 'category' => 'Low Stock', 'message' => "{$ls['name']} is low on stock ({$ls['stock']} left, reorder at {$ls['reorder_level']})."];
+    if (has_perm($user, 'alerts.stock')) {
+        $lowStock = $pdo->query("
+            SELECT d.name, d.reorder_level, COALESCE((SELECT SUM(b.quantity) FROM drug_batches b WHERE b.drug_id = d.id AND b.expiry_date >= date('now')), 0) AS stock
+            FROM drugs d
+            WHERE stock <= d.reorder_level
+        ")->fetchAll();
+        foreach ($lowStock as $ls) {
+            $alerts[] = ['type' => 'warning', 'category' => 'Low Stock', 'message' => "{$ls['name']} is low on stock ({$ls['stock']} left, reorder at {$ls['reorder_level']})."];
+        }
+        $expiring = $pdo->query("SELECT d.name, b.batch_no, b.expiry_date, b.quantity FROM drug_batches b JOIN drugs d ON d.id = b.drug_id WHERE b.quantity > 0 AND b.expiry_date <= date('now', '+30 days') ORDER BY b.expiry_date ASC")->fetchAll();
+        foreach ($expiring as $ex) {
+            $alerts[] = ['type' => 'danger', 'category' => 'Expiry Alert', 'message' => "{$ex['name']} (Batch {$ex['batch_no']}, Qty {$ex['quantity']}) expires on {$ex['expiry_date']}."];
+        }
     }
 
-    $expiring = $pdo->query("SELECT d.name, b.batch_no, b.expiry_date, b.quantity FROM drug_batches b JOIN drugs d ON d.id = b.drug_id WHERE b.quantity > 0 AND b.expiry_date <= date('now', '+30 days') ORDER BY b.expiry_date ASC")->fetchAll();
-    foreach ($expiring as $ex) {
-        $alerts[] = ['type' => 'danger', 'category' => 'Expiry Alert', 'message' => "{$ex['name']} (Batch {$ex['batch_no']}, Qty {$ex['quantity']}) expires on {$ex['expiry_date']}."];
+    if (has_perm($user, 'alerts.critical')) {
+        $criticalLabs = $pdo->query("SELECT l.request_no, l.test_name, l.result_value, p.full_name, p.mrn FROM lab_requests l JOIN patients p ON p.id = l.patient_id WHERE l.is_critical = 1 AND l.ack_at IS NULL ORDER BY l.id DESC LIMIT 10")->fetchAll();
+        foreach ($criticalLabs as $cl) {
+            $alerts[] = ['type' => 'danger', 'category' => 'Critical Lab', 'message' => "{$cl['request_no']}: {$cl['test_name']} for {$cl['full_name']} ({$cl['mrn']}) = {$cl['result_value']}."];
+        }
     }
 
-    $criticalLabs = $pdo->query("SELECT l.request_no, l.test_name, l.result_value, p.full_name, p.mrn FROM lab_requests l JOIN patients p ON p.id = l.patient_id WHERE l.is_critical = 1 ORDER BY l.id DESC LIMIT 10")->fetchAll();
-    foreach ($criticalLabs as $cl) {
-        $alerts[] = ['type' => 'danger', 'category' => 'Critical Lab', 'message' => "{$cl['request_no']}: {$cl['test_name']} for {$cl['full_name']} ({$cl['mrn']}) = {$cl['result_value']}."];
+    if (has_perm($user, 'alerts.imaging')) {
+        $criticalRads = $pdo->query("SELECT r.request_no, r.exam_name, p.full_name, p.mrn FROM imaging_requests r JOIN patients p ON p.id = r.patient_id WHERE r.is_critical = 1 AND r.ack_at IS NULL ORDER BY r.id DESC LIMIT 10")->fetchAll();
+        foreach ($criticalRads as $cr) {
+            $alerts[] = ['type' => 'danger', 'category' => 'Critical Imaging', 'message' => "{$cr['request_no']}: {$cr['exam_name']} for {$cr['full_name']} ({$cr['mrn']}) has a critical finding."];
+        }
     }
+
+    if (has_perm($user, 'alerts.system')) {
+        $now = time();
+        $locked = (int)$pdo->query("SELECT COUNT(*) FROM users WHERE locked_until > $now")->fetchColumn();
+        if ($locked > 0) $alerts[] = ['type' => 'warning', 'category' => 'Locked Accounts', 'message' => "$locked account(s) are locked after failed sign-ins."];
+        $failed = (int)$pdo->query("SELECT COUNT(*) FROM login_history WHERE success = 0 AND created_at >= datetime('now','localtime','-1 day')")->fetchColumn();
+        if ($failed > 5) $alerts[] = ['type' => 'danger', 'category' => 'Failed Sign-ins', 'message' => "$failed failed sign-ins in the last 24 hours."];
+        $last = list_backup_files()[0]['created_at'] ?? null;
+        if (!$last || time() - strtotime($last) > 36 * 3600) $alerts[] = ['type' => 'danger', 'category' => 'Backup Overdue', 'message' => $last ? "Last backup was $last." : 'No backup has been made yet.'];
+    }
+
+    $pending = approvals_pending_counts($pdo, $user);
+    $total = array_sum($pending);
+    if ($total > 0) $alerts[] = ['type' => 'warning', 'category' => 'Approvals', 'message' => "$total request(s) awaiting your approval."];
 
     json_response($alerts);
 }
@@ -474,7 +511,7 @@ function handle_access_requests(PDO $pdo, string $method, ?int $id, array $user)
     }
 
     if ($method === 'PATCH' && $id !== null) {
-        require_perm($user, 'admin.users');
+        require_perm($user, 'admin.access_approve', 'admin.users');
         $req = $pdo->query("SELECT * FROM access_requests WHERE id = $id")->fetch();
         if (!$req) json_response(['error' => 'Access request not found.'], 404);
         if ((int)$req['requested_by'] === (int)$user['uid']) {

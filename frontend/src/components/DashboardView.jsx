@@ -10,7 +10,7 @@ const STATUS_BADGE = {
   Completed: 'badge-success',
 };
 
-export default function DashboardView({ user, currency, notify }) {
+export default function DashboardView({ user, currency, notify, goTo }) {
   const [data, setData] = useState(null);
   const [search, setSearch] = useState('');
   const [searchResults, setSearchResults] = useState(null);
@@ -42,61 +42,98 @@ export default function DashboardView({ user, currency, notify }) {
     }
   }
 
+  function nav(tab) {
+    if (goTo) goTo(tab);
+  }
+
+  function routeForVisit(status) {
+    if ((status === 'Registered' || status === 'Triage') && hasPerm(user, 'nursing.view')) return 'nursing';
+    if ((status === 'Waiting Doctor' || status === 'In Consultation') && hasPerm(user, 'consultation.view')) return 'consultation';
+    return 'registration';
+  }
+
   if (!data) return <div className="card">Loading...</div>;
   const { stats, active_queue: queue, recent_activities: logs } = data;
 
+  const ordersTarget = stats.pending_labs !== null && hasPerm(user, 'lab.view')
+    ? 'laboratory'
+    : stats.pending_radiology !== null && hasPerm(user, 'radiology.view')
+      ? 'radiology'
+      : 'pharmacy';
+
+  const visibleStatCount = [
+    stats.total_patients,
+    stats.today_visits,
+    stats.waiting_triage,
+    stats.waiting_doctor,
+    (stats.pending_labs !== null || stats.pending_radiology !== null || stats.pending_rx !== null) ? 1 : null,
+    stats.today_revenue,
+    stats.unpaid_balance,
+  ].filter((v) => v !== null).length;
+
+  const showQueue = hasPerm(user, 'visits.create', 'nursing.view', 'consultation.view', 'audit.view');
+  const showAudit = hasPerm(user, 'audit.view');
+
   return (
     <>
-      <div className="stats-grid">
+      <div className={`stats-grid ${visibleStatCount <= 2 ? 'stats-grid-few' : ''}`}>
         {stats.total_patients !== null && (
-          <div className="stat-card">
+          <button type="button" className="stat-card stat-card-link" onClick={() => nav('registration')}>
             <div className="stat-label">Registered Patients</div>
             <div className="stat-value">{stats.total_patients}</div>
-          </div>
+          </button>
         )}
         {stats.today_visits !== null && (
-          <div className="stat-card">
+          <button type="button" className="stat-card stat-card-link" onClick={() => nav('registration')}>
             <div className="stat-label">Visits Today</div>
             <div className="stat-value">{stats.today_visits}</div>
-          </div>
+          </button>
         )}
         {stats.waiting_triage !== null && (
-          <div className="stat-card">
+          <button type="button" className="stat-card stat-card-link" onClick={() => nav('nursing')}>
             <div className="stat-label">Awaiting Triage</div>
             <div className="stat-value">{stats.waiting_triage}</div>
-          </div>
+          </button>
         )}
         {stats.waiting_doctor !== null && (
-          <div className="stat-card">
+          <button type="button" className="stat-card stat-card-link" onClick={() => nav('consultation')}>
             <div className="stat-label">Waiting Doctor</div>
             <div className="stat-value">{stats.waiting_doctor}</div>
-          </div>
+          </button>
         )}
         {(stats.pending_labs !== null || stats.pending_radiology !== null || stats.pending_rx !== null) && (
-          <div className="stat-card">
+          <button type="button" className="stat-card stat-card-link" onClick={() => nav(ordersTarget)}>
             <div className="stat-label">Pending Orders</div>
             <div className="stat-value" style={{ fontSize: 17 }}>
               {stats.pending_labs !== null ? `${stats.pending_labs} Lab ` : ''}
               {stats.pending_radiology !== null ? `${stats.pending_radiology} Rad ` : ''}
               {stats.pending_rx !== null ? `${stats.pending_rx} Rx` : ''}
             </div>
-          </div>
+          </button>
         )}
         {stats.today_revenue !== null && (
-          <div className="stat-card">
+          <button
+            type="button"
+            className="stat-card stat-card-link"
+            onClick={() => nav(hasPerm(user, 'billing.view') ? 'billing' : 'reports')}
+          >
             <div className="stat-label">Today&apos;s Revenue ({currency})</div>
             <div className="stat-value" style={{ fontSize: 20, color: 'var(--success)' }}>
               {Number(stats.today_revenue).toLocaleString()}
             </div>
-          </div>
+          </button>
         )}
         {stats.unpaid_balance !== null && (
-          <div className="stat-card">
+          <button
+            type="button"
+            className="stat-card stat-card-link"
+            onClick={() => nav(hasPerm(user, 'billing.view') ? 'billing' : 'reports')}
+          >
             <div className="stat-label">Outstanding Balance ({currency})</div>
             <div className="stat-value" style={{ fontSize: 20, color: 'var(--warning)' }}>
               {Number(stats.unpaid_balance).toLocaleString()}
             </div>
-          </div>
+          </button>
         )}
       </div>
 
@@ -137,7 +174,7 @@ export default function DashboardView({ user, currency, notify }) {
                     <tr><td colSpan="5" style={{ color: 'var(--muted)' }}>No matching patient found.</td></tr>
                   ) : (
                     searchResults.map((p) => (
-                      <tr key={p.id}>
+                      <tr key={p.id} className="row-link" onClick={() => nav('registration')}>
                         <td><strong>{p.mrn}</strong></td>
                         <td><strong>{p.full_name}</strong></td>
                         <td>{p.gender} {p.dob ? `(${p.dob})` : ''}</td>
@@ -153,10 +190,13 @@ export default function DashboardView({ user, currency, notify }) {
         </div>
       )}
 
-      <div className="form-grid">
-        {hasPerm(user, 'visits.view') && (
+      <div className={showQueue && showAudit ? 'form-grid' : ''}>
+        {showQueue && (
           <div className="card">
-            <div className="card-header"><h3>Active Queue</h3></div>
+            <div className="card-header">
+              <h3>Active Queue</h3>
+              <button className="btn btn-secondary btn-sm" onClick={() => nav('registration')}>View All</button>
+            </div>
             <div className="table-wrap">
               <table>
                 <thead>
@@ -167,7 +207,7 @@ export default function DashboardView({ user, currency, notify }) {
                     <tr><td colSpan="4" style={{ color: 'var(--muted)' }}>No active visits.</td></tr>
                   ) : (
                     queue.map((e) => (
-                      <tr key={e.id}>
+                      <tr key={e.id} className="row-link" onClick={() => nav(routeForVisit(e.status))}>
                         <td><strong>{e.visit_no}</strong></td>
                         <td>{e.patient_name} <div style={{ fontSize: 11, color: 'var(--muted)' }}>{e.mrn}</div></td>
                         <td>{e.department}</td>
@@ -181,15 +221,18 @@ export default function DashboardView({ user, currency, notify }) {
           </div>
         )}
 
-        {hasPerm(user, 'audit.view') && (
+        {showAudit && (
           <div className="card">
-            <div className="card-header"><h3>Recent Activity</h3></div>
+            <div className="card-header">
+              <h3>Recent Activity</h3>
+              <button className="btn btn-secondary btn-sm" onClick={() => nav('audit')}>Audit Trail</button>
+            </div>
             <div className="table-wrap">
               <table>
                 <thead><tr><th>Time</th><th>Action</th><th>User</th></tr></thead>
                 <tbody>
                   {logs.map((l) => (
-                    <tr key={l.id}>
+                    <tr key={l.id} className="row-link" onClick={() => nav('audit')}>
                       <td style={{ fontSize: 11, color: 'var(--muted)', whiteSpace: 'nowrap' }}>{l.created_at}</td>
                       <td>
                         <strong>{l.action}</strong>

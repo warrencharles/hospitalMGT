@@ -2,10 +2,10 @@ import { useEffect, useRef } from 'react';
 import { apiFetch } from './api.js';
 
 /**
- * Polls /api/sync every `intervalMs` when the tab is visible and invokes
- * `onUpdate` whenever another PC or user modifies hospital data.
+ * Provides instant updates on local/cross-tab mutations and fast (1.2s)
+ * background polling for changes coming from other LAN PCs.
  */
-export function useRealtimeSync(onUpdate, intervalMs = 2500) {
+export function useRealtimeSync(onUpdate, intervalMs = 1200) {
   const onUpdateRef = useRef(onUpdate);
   const lastRevRef = useRef(null);
 
@@ -30,6 +30,12 @@ export function useRealtimeSync(onUpdate, intervalMs = 2500) {
       }
     }
 
+    function handleImmediate() {
+      if (!active) return;
+      onUpdateRef.current?.();
+      checkSync();
+    }
+
     checkSync();
     const timer = setInterval(checkSync, intervalMs);
     const onVisible = () => {
@@ -37,12 +43,21 @@ export function useRealtimeSync(onUpdate, intervalMs = 2500) {
         checkSync();
       }
     };
+
+    const channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('hms_sync') : null;
+    if (channel) {
+      channel.onmessage = () => handleImmediate();
+    }
+
+    window.addEventListener('hms:data-changed', handleImmediate);
     window.addEventListener('focus', checkSync);
     document.addEventListener('visibilitychange', onVisible);
 
     return () => {
       active = false;
       clearInterval(timer);
+      channel?.close();
+      window.removeEventListener('hms:data-changed', handleImmediate);
       window.removeEventListener('focus', checkSync);
       document.removeEventListener('visibilitychange', onVisible);
     };

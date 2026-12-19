@@ -1,8 +1,13 @@
 import { useEffect, useState } from 'react';
+import { useConfirm } from '../confirm.jsx';
+import ClaimsView from './ClaimsView.jsx';
 import { apiFetch, hasPerm } from '../api.js';
+import { escHtml, printDocument } from '../printDoc.js';
 import { useRealtimeSync } from '../useRealtimeSync.js';
+import Modal from '../Modal.jsx';
 
 export default function BillingView({ user, currency, clinicName, notify }) {
+  const confirm = useConfirm();
   const [tab, setTab] = useState(hasPerm(user, 'billing.view') ? 'invoices' : 'catalogue');
   const [invoices, setInvoices] = useState([]);
   const [services, setServices] = useState([]);
@@ -11,6 +16,7 @@ export default function BillingView({ user, currency, clinicName, notify }) {
   const [adjModal, setAdjModal] = useState(null);
   const [adjForm, setAdjForm] = useState({ request_type: 'Discount', amount: '', reason: '' });
   const [reprintLabel, setReprintLabel] = useState('');
+  const [statement, setStatement] = useState(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [selectedVisitId, setSelectedVisitId] = useState('');
   const [selectedItems, setSelectedItems] = useState([]);
@@ -106,14 +112,111 @@ export default function BillingView({ user, currency, clinicName, notify }) {
     }
   }
 
-  async function reprintReceipt(paymentId) {
+  async function authorizeService(inv) {
+    const reason = await confirm({
+      title: 'Authorise service before payment?',
+      message: `Invoice ${inv.invoice_no} stays open with a balance of ${Number(inv.balance).toLocaleString()}. Lab, imaging and pharmacy can proceed. This is recorded in the audit trail.`,
+      input: { label: 'Reason (required)', minLength: 5, placeholder: 'e.g. Patient will pay at exit' },
+      confirmLabel: 'Authorise service',
+    });
+    if (!reason) return;
     try {
-      const res = await apiFetch(`/api/payments/${paymentId}/reprint`, { method: 'POST', body: '{}' });
-      setReprintLabel(`REPRINT (#${res.reprint_count}) — ${res.receipt_no}`);
-      setTimeout(() => window.print(), 150);
+      await apiFetch(`/api/invoices/${inv.id}`, { method: 'PATCH', body: JSON.stringify({ action: 'authorize', reason }) });
+      notify('Service authorised');
+      loadAll();
     } catch (err) {
       notify(err.message);
     }
+  }
+
+  async function openStatement(patientId) {
+    try {
+      setStatement(await apiFetch(`/api/statement/${patientId}`));
+    } catch (err) {
+      notify(err.message);
+    }
+  }
+
+  async function reprintReceipt(paymentId) {
+    try {
+      const res = await apiFetch(`/api/payments/${paymentId}/reprint`, { method: 'POST', body: '{}' });
+      const label = `REPRINT (#${res.reprint_count}) — ${res.receipt_no}`;
+      setReprintLabel(label);
+      printReceiptDoc(receiptView, label);
+    } catch (err) {
+      notify(err.message);
+    }
+  }
+
+  function printReceiptDoc(inv, reprintNote = '') {
+    const itemsRows = (inv.items || [])
+      .map((it) => `<tr><td>${escHtml(it.description)}</td><td>${it.qty}</td><td>${Number(it.line_total).toLocaleString()}</td></tr>`)
+      .join('');
+    const payRows = (inv.payments || [])
+      .map((pm) => `<tr><td>${escHtml(pm.receipt_no)}</td><td>${escHtml(pm.created_at)}</td><td>${escHtml(pm.payment_method)}</td><td>${Number(pm.amount).toLocaleString()}</td></tr>`)
+      .join('');
+    printDocument({
+      clinicName,
+      title: 'Official Payment Receipt',
+      subtitle: `Invoice ${inv.invoice_no} · Visit ${inv.visit_no || 'N/A'}${reprintNote ? ' · ' + reprintNote : ''}`,
+      bodyHtml: `
+        ${reprintNote ? `<p><span class="badge badge-warning">${escHtml(reprintNote)}</span></p>` : ''}
+        <div class="kv-grid">
+          <div><strong>Patient:</strong> ${escHtml(inv.patient_name)}</div>
+          <div><strong>MRN:</strong> ${escHtml(inv.mrn)}</div>
+          <div><strong>Category:</strong> ${escHtml(inv.payment_category)}</div>
+          <div><strong>Status:</strong> ${escHtml(inv.status)}</div>
+        </div>
+        <h4>Billed Services</h4>
+        <table><thead><tr><th>Service</th><th>Qty</th><th>Total (${escHtml(currency)})</th></tr></thead><tbody>${itemsRows}</tbody></table>
+        <div class="kv-grid">
+          <div><strong>Total Amount:</strong> ${Number(inv.total_amount).toLocaleString()} ${escHtml(currency)}</div>
+          <div><strong>Discount:</strong> ${Number(inv.discount || 0).toLocaleString()} ${escHtml(currency)}</div>
+          <div><strong>Amount Paid:</strong> ${Number(inv.paid_amount).toLocaleString()} ${escHtml(currency)}</div>
+          <div><strong>Balance Due:</strong> ${Number(inv.balance).toLocaleString()} ${escHtml(currency)}</div>
+        </div>
+        ${payRows ? `<h4>Payment Transactions</h4><table><thead><tr><th>Receipt #</th><th>Date</th><th>Method</th><th>Amount (${escHtml(currency)})</th></tr></thead><tbody>${payRows}</tbody></table>` : ''}
+        <div class="sig-row">
+          <div class="sig-box">Cashier Signature</div>
+          <div class="sig-box">Official Stamp</div>
+        </div>
+      `,
+    });
+  }
+
+  function printStatementDoc(st) {
+    const invRows = st.invoices
+      .map((i) => `<tr><td>${escHtml(i.invoice_no)}</td><td>${escHtml(String(i.created_at).slice(0, 10))}</td><td>${Number(i.total_amount).toLocaleString()}</td><td>${Number(i.paid_amount).toLocaleString()}</td><td>${Number(i.balance).toLocaleString()}</td></tr>`)
+      .join('');
+    const totAmt = st.invoices.reduce((s, i) => s + Number(i.total_amount), 0).toLocaleString();
+    const totPaid = st.invoices.reduce((s, i) => s + Number(i.paid_amount), 0).toLocaleString();
+    const totBal = st.invoices.reduce((s, i) => s + Number(i.balance), 0).toLocaleString();
+    const payRows = st.payments
+      .map((p) => `<tr><td>${escHtml(p.receipt_no)}</td><td>${escHtml(String(p.created_at).slice(0, 10))}</td><td>${escHtml(p.payment_method)}</td><td>${escHtml(p.tx_type)}</td><td>${Number(p.amount).toLocaleString()}</td></tr>`)
+      .join('');
+    printDocument({
+      clinicName,
+      title: 'Patient Payment Statement',
+      subtitle: `Generated ${st.generated_at}`,
+      bodyHtml: `
+        <div class="kv-grid">
+          <div><strong>Patient:</strong> ${escHtml(st.patient.full_name)}</div>
+          <div><strong>MRN:</strong> ${escHtml(st.patient.mrn)}</div>
+          <div><strong>Category:</strong> ${escHtml(st.patient.payment_category)}</div>
+          <div><strong>Currency:</strong> ${escHtml(currency)}</div>
+        </div>
+        <h4>Invoices</h4>
+        <table>
+          <thead><tr><th>Invoice</th><th>Date</th><th>Total</th><th>Paid</th><th>Balance</th></tr></thead>
+          <tbody>${invRows}<tr><td colspan="2"><strong>Totals</strong></td><td><strong>${totAmt}</strong></td><td><strong>${totPaid}</strong></td><td><strong>${totBal}</strong></td></tr></tbody>
+        </table>
+        <h4>Payments</h4>
+        <table>
+          <thead><tr><th>Receipt</th><th>Date</th><th>Method</th><th>Type</th><th>Amount</th></tr></thead>
+          <tbody>${payRows || '<tr><td colspan="5">No payments recorded.</td></tr>'}</tbody>
+        </table>
+      `,
+    });
   }
 
   async function submitAdjustmentRequest(e) {
@@ -168,7 +271,10 @@ export default function BillingView({ user, currency, clinicName, notify }) {
         <button className={`tab-btn ${tab === 'invoices' ? 'active' : ''}`} onClick={() => setTab('invoices')}>
           Invoices &amp; Payments ({invoices.length})
         </button>
-        <button className={`tab-btn ${tab === 'catalogue' ? 'active' : ''}`} onClick={() => setTab('catalogue')}>
+        {hasPerm(user, 'billing.claims', 'billing.claims_pay', 'billing.approve_adjustment') && (
+        <button className={`tab-btn ${tab === 'claims' ? 'active' : ''}`} onClick={() => setTab('claims')}>Insurance Claims</button>
+      )}
+      <button className={`tab-btn ${tab === 'catalogue' ? 'active' : ''}`} onClick={() => setTab('catalogue')}>
           Hospital Service Catalogue ({services.length})
         </button>
         {hasPerm(user, 'billing.request_adjustment', 'billing.approve_adjustment', 'billing.view') && (
@@ -221,6 +327,11 @@ export default function BillingView({ user, currency, clinicName, notify }) {
                     </td>
                     <td>
                       <div className="toolbar">
+                        <button className="btn btn-secondary btn-sm" onClick={() => openStatement(inv.patient_id)}>Statement</button>
+                        {inv.balance > 0 && !inv.service_authorized && hasPerm(user, 'billing.collect_payment') && (
+                          <button className="btn btn-secondary btn-sm" onClick={() => authorizeService(inv)}>Authorise</button>
+                        )}
+                        {inv.service_authorized ? <span className="badge badge-info">Authorised</span> : null}
                         {inv.balance > 0 && hasPerm(user, 'billing.collect_payment') && (
                           <button
                             className="btn btn-primary btn-sm"
@@ -250,6 +361,8 @@ export default function BillingView({ user, currency, clinicName, notify }) {
           </div>
         </div>
       )}
+
+      {tab === 'claims' && <ClaimsView user={user} currency={currency} notify={notify} />}
 
       {tab === 'catalogue' && (
         <div className="card">
@@ -291,11 +404,8 @@ export default function BillingView({ user, currency, clinicName, notify }) {
         </div>
       )}
 
-      {createOpen && (
-        <div className="modal-backdrop">
-          <div className="modal" style={{ maxWidth: 700 }}>
-            <h3 style={{ marginTop: 0 }}>Generate Visit Invoice</h3>
-            <form onSubmit={createInvoice}>
+      <Modal isOpen={createOpen} onClose={() => setCreateOpen(false)} title="Generate Visit Invoice" maxWidth={700}>
+        <form onSubmit={createInvoice}>
               <div className="form-field" style={{ marginBottom: 12 }}>
                 <label>Select Patient Visit *</label>
                 <select className="select" value={selectedVisitId} onChange={(e) => setSelectedVisitId(e.target.value)} required>
@@ -344,15 +454,17 @@ export default function BillingView({ user, currency, clinicName, notify }) {
                 <button type="submit" className="btn btn-primary">Create Invoice</button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+      </Modal>
 
-      {payModal && (
-        <div className="modal-backdrop">
-          <div className="modal" style={{ maxWidth: 420 }}>
-            <h3 style={{ marginTop: 0 }}>Record Payment — {payModal.invoice_no}</h3>
-            <p style={{ fontSize: 13 }}>Outstanding Balance: <strong>{Number(payModal.balance).toLocaleString()} {currency}</strong></p>
+      <Modal
+        isOpen={Boolean(payModal)}
+        onClose={() => setPayModal(null)}
+        title={payModal ? `Record Payment — ${payModal.invoice_no}` : ''}
+        maxWidth={420}
+      >
+        {payModal && (
+          <>
+            <p style={{ fontSize: 13, marginTop: 0 }}>Outstanding Balance: <strong>{Number(payModal.balance).toLocaleString()} {currency}</strong></p>
             <form onSubmit={submitPayment}>
               <div className="form-field" style={{ marginBottom: 12 }}>
                 <label>Amount ({currency}) *</label>
@@ -373,9 +485,9 @@ export default function BillingView({ user, currency, clinicName, notify }) {
                 <button type="submit" className="btn btn-primary">Confirm Payment</button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </Modal>
 
       {tab === 'adjustments' && (
         <div className="card">
@@ -415,11 +527,14 @@ export default function BillingView({ user, currency, clinicName, notify }) {
         </div>
       )}
 
-      {adjModal && (
-        <div className="modal-backdrop">
-          <div className="modal" style={{ maxWidth: 460 }}>
-            <h3 style={{ marginTop: 0 }}>Request Discount / Refund — {adjModal.invoice_no}</h3>
-            <form onSubmit={submitAdjustmentRequest}>
+      <Modal
+        isOpen={Boolean(adjModal)}
+        onClose={() => setAdjModal(null)}
+        title={adjModal ? `Request Discount / Refund — ${adjModal.invoice_no}` : ''}
+        maxWidth={460}
+      >
+        {adjModal && (
+          <form onSubmit={submitAdjustmentRequest}>
               <div className="form-grid">
                 <div className="form-field">
                   <label>Type</label>
@@ -442,17 +557,19 @@ export default function BillingView({ user, currency, clinicName, notify }) {
                 <button type="submit" className="btn btn-primary">Submit Request</button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+        )}
+      </Modal>
 
-      {receiptView && (
-        <div className="modal-backdrop">
-          <div className="modal">
-            <div style={{ borderBottom: '2px solid var(--border)', paddingBottom: 10, marginBottom: 14 }}>
-              <h2 style={{ margin: 0 }}>{clinicName} — Official Receipt</h2>
-              {reprintLabel && <div className="badge badge-warning" style={{ marginTop: 6 }}>{reprintLabel}</div>}
-              <small style={{ color: 'var(--muted)', display: 'block', marginTop: 4 }}>Invoice: {receiptView.invoice_no} · Visit: {receiptView.visit_no || 'N/A'}</small>
+      <Modal
+        isOpen={Boolean(receiptView)}
+        onClose={() => setReceiptView(null)}
+        title={receiptView ? `${clinicName} — Official Receipt` : ''}
+      >
+        {receiptView && (
+          <>
+            <div style={{ marginBottom: 12 }}>
+              {reprintLabel && <div className="badge badge-warning" style={{ marginBottom: 6 }}>{reprintLabel}</div>}
+              <small style={{ color: 'var(--muted)', display: 'block' }}>Invoice: {receiptView.invoice_no} · Visit: {receiptView.visit_no || 'N/A'}</small>
             </div>
             <p><strong>Patient:</strong> {receiptView.patient_name} ({receiptView.mrn})</p>
             <table style={{ marginBottom: 12 }}>
@@ -484,11 +601,51 @@ export default function BillingView({ user, currency, clinicName, notify }) {
             )}
             <div className="modal-actions no-print">
               <button className="btn btn-secondary" onClick={() => setReceiptView(null)}>Close</button>
-              <button className="btn btn-primary" onClick={() => window.print()}>Print Receipt</button>
+              <button className="btn btn-primary" onClick={() => printReceiptDoc(receiptView, reprintLabel)}>Print Receipt</button>
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </Modal>
+
+      <Modal isOpen={Boolean(statement)} onClose={() => setStatement(null)} title="Patient Payment Statement" maxWidth={640}>
+        {statement && (
+          <>
+            <div id="print-statement">
+              <p style={{ margin: '0 0 10px' }}><strong>{statement.patient.full_name}</strong> · {statement.patient.mrn} · {statement.patient.payment_category}<br /><span className="muted">Generated {statement.generated_at}</span></p>
+              <div className="table-wrap">
+                <table>
+                  <thead><tr><th>Invoice</th><th>Date</th><th>Total</th><th>Paid</th><th>Balance</th></tr></thead>
+                  <tbody>
+                    {statement.invoices.map((i) => (
+                      <tr key={i.invoice_no}><td>{i.invoice_no}</td><td>{String(i.created_at).slice(0, 10)}</td><td>{Number(i.total_amount).toLocaleString()}</td><td>{Number(i.paid_amount).toLocaleString()}</td><td>{Number(i.balance).toLocaleString()}</td></tr>
+                    ))}
+                    <tr><td colSpan="2"><strong>Totals ({currency})</strong></td>
+                      <td><strong>{statement.invoices.reduce((s, i) => s + Number(i.total_amount), 0).toLocaleString()}</strong></td>
+                      <td><strong>{statement.invoices.reduce((s, i) => s + Number(i.paid_amount), 0).toLocaleString()}</strong></td>
+                      <td><strong>{statement.invoices.reduce((s, i) => s + Number(i.balance), 0).toLocaleString()}</strong></td></tr>
+                  </tbody>
+                </table>
+              </div>
+              <h4 style={{ margin: '14px 0 6px' }}>Payments</h4>
+              <div className="table-wrap">
+                <table>
+                  <thead><tr><th>Receipt</th><th>Date</th><th>Method</th><th>Type</th><th>Amount</th></tr></thead>
+                  <tbody>
+                    {statement.payments.map((p) => (
+                      <tr key={p.receipt_no}><td>{p.receipt_no}</td><td>{String(p.created_at).slice(0, 10)}</td><td>{p.payment_method}</td><td>{p.tx_type}</td><td>{Number(p.amount).toLocaleString()}</td></tr>
+                    ))}
+                    {statement.payments.length === 0 && <tr><td colSpan="5" className="empty-cell">No payments recorded.</td></tr>}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <div className="modal-actions">
+              <button className="btn btn-secondary" onClick={() => setStatement(null)}>Close</button>
+              <button className="btn btn-primary" onClick={() => printStatementDoc(statement)}>Print Statement</button>
+            </div>
+          </>
+        )}
+      </Modal>
     </>
   );
 }

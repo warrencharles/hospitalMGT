@@ -1,0 +1,6 @@
+[19-Dec-2026 14:29:55 Europe/Berlin] PHP Fatal error:  Uncaught PDOException: SQLSTATE[HY000]: General error: 5 database is locked in D:\New folder\backend\api.php:115
+Stack trace:
+#0 D:\New folder\backend\api.php(115): PDOStatement->execute(Array)
+#1 D:\New folder\backend\router.php(11): handle_api_request('/api/login', 'POST')
+#2 {main}
+  thrown in D:\New folder\backend\api.php on line 115

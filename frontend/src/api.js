@@ -29,6 +29,17 @@ export function hasPerm(user, ...perms) {
   return perms.some((p) => list.includes(p));
 }
 
+const syncChannel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('hms_sync') : null;
+
+export function notifyDataChanged() {
+  window.dispatchEvent(new CustomEvent('hms:data-changed'));
+  try {
+    syncChannel?.postMessage({ type: 'changed', ts: Date.now() });
+  } catch {
+    // ignore
+  }
+}
+
 export async function apiFetch(path, options = {}) {
   const token = getToken();
   const headers = {
@@ -50,6 +61,11 @@ export async function apiFetch(path, options = {}) {
       clearAuth();
     }
     throw new Error(data.error || `Request failed (${res.status})`);
+  }
+
+  const method = (options.method || 'GET').toUpperCase();
+  if (method !== 'GET' && !path.startsWith('/api/login') && !path.startsWith('/api/logout')) {
+    notifyDataChanged();
   }
   return data;
 }

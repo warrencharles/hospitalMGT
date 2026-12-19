@@ -49,3 +49,28 @@ http://<DEDICATED_IP>:8080
 For example: `http://192.168.1.50:8080`
 
 You can also view the active LAN URLs anytime inside the app under **Network & Staff**.
+
+## What is new in v1.1
+- **Administrator:** system dashboard, Security (policy, login history, sessions, unlock), Backup & Recovery, account lockout.
+- **Approvals:** one page for the Hospital Administrator to decide discount, refund, stock-adjustment and access requests. Nobody can approve their own request.
+- **Alerts:** each role sees only its own alerts (stock for pharmacy, critical results for clinicians, system health for the System Administrator).
+- **Clinical:** nurses record allergies and see previous vitals; doctors see lab and imaging results inside the consultation and acknowledge critical results.
+- **Billing:** printable patient payment statement.
+- **Demo accounts:** the Hospital Administrator demo login is `director` / `director123`. Remove all demo accounts before real use.
+
+## What is new in v1.3
+- **Patient journey verified end to end:** register, visit, invoice, payment, triage, consultation, lab and imaging orders, results, prescription, dispensing, completion.
+- **Charges follow orders:** lab, imaging and drug orders create an invoice automatically. Cash patients must pay (or the cashier authorises with a reason) before the service proceeds. Insured and emergency visits are exempt.
+- **Payment safety:** payments cannot exceed the balance, and a visit is approved only when the invoice is fully paid or the cashier authorises it.
+- **Duplicate merge:** reception requests, the Hospital Administrator approves under Approvals; history, bills and results move to the kept record, allergies are combined, the old MRN stays searchable.
+- **Medicine substitution:** the pharmacist requests, the prescribing doctor approves, then dispensing uses the substitute.
+- **Radiology:** new Schedule tab with appointments by day and a list of exams needing a slot.
+- **Confirmations** before sign out, dispensing, verifying results, completing consultations, suspending accounts, approving visits and stock adjustments.
+- **New look:** refreshed design system, segmented tabs, soft badges, animated dialogs and toasts.
+
+## What is new in v1.4
+- **Insurance claims** (Billing > Insurance Claims): visits for insured patients are bundled into a claim once the doctor records an ICD-10 code and the patient has a valid membership number. The cashier submits it and records the insurer's decision (approved amount or rejection reason, with resubmission). The accountant records insurer payments, which settle the invoices.
+- **Orders raised before charging existed** now get invoices automatically on first start, so nothing is dispensed unbilled.
+- **Registration stepper bug fixed:** clicking Next on the Insurance step no longer saves the patient early.
+- **Visit approval:** only a cashier or the Hospital Administrator can approve a visit; the API ignores any approval status sent when a visit is created; new visits take the patient's payment category by default.
+- The whole journey (register, visit, invoice, payment, triage, consultation, lab, imaging, prescription, dispensing) was also driven through the real screens in a browser.
