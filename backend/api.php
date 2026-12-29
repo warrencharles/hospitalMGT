@@ -311,6 +311,7 @@ function handle_api_request(string $uriPath, string $method): void
     if ($resource === 'radiology') handle_radiology($pdo, $method, $id, $currentUser);
     if ($resource === 'pharmacy') handle_pharmacy($pdo, $method, $sub, $id, $currentUser);
     if ($resource === 'reports' && $method === 'GET') handle_reports($pdo, $currentUser);
+    if ($resource === 'notifications' && $sub === 'resolve' && $method === 'POST') handle_notification_resolve($pdo, $currentUser);
     if ($resource === 'notifications' && $method === 'GET') handle_notifications($pdo, $currentUser);
     if ($resource === 'approvals' && $method === 'GET') json_response(approvals_pending_counts($pdo, $currentUser));
     if ($resource === 'ack' && $method === 'POST') handle_acknowledge($pdo, $segments, $currentUser);

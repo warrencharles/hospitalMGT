@@ -129,6 +129,31 @@ export default function RadiologyView({ user, clinicName, notify }) {
   const shown = tab === 'all' ? requests : requests.filter((r) => (FILTERS[tab] || []).includes(r.status));
   const n = (k) => requests.filter((r) => FILTERS[k].includes(r.status)).length;
   const canProcess = hasPerm(user, 'radiology.process');
+  const canDoctor = hasPerm(user, 'consultation.write');
+  const [docReview, setDocReview] = useState(null);
+
+  async function runDoctorAction(r, action, note = '') {
+    try {
+      await apiFetch(`/api/radiology/${r.id}`, { method: 'PATCH', body: JSON.stringify({ doctor_action: action, note }) });
+      notify(action === 'expedite' ? 'Urgent reminder sent to radiology' : action === 'request_repeat' ? 'Repeat exam requested' : action === 'accept_and_close' ? 'Report accepted & visit closed' : 'Report accepted');
+      setDocReview(null);
+      loadRad();
+    } catch (err) {
+      notify(err.message);
+    }
+  }
+
+  async function cancelOrder(r) {
+    const ok = await confirm({ title: `Cancel ${r.exam_name}?`, message: 'Only unscheduled Requested orders can be cancelled. The unpaid charge is removed.', confirmLabel: 'Cancel order', tone: 'danger' });
+    if (!ok) return;
+    try {
+      await apiFetch(`/api/radiology/${r.id}`, { method: 'DELETE' });
+      notify(`Cancelled ${r.request_no}`);
+      loadRad();
+    } catch (err) {
+      notify(err.message);
+    }
+  }
 
   function rowActions(r) {
     const next = {
@@ -137,14 +162,30 @@ export default function RadiologyView({ user, clinicName, notify }) {
       'Exam Completed': ['Verify & send', 'Verified'],
       'Repeat Requested': ['Redo exam', 'Scheduled'],
     }[r.status];
-    const primary = canProcess && next ? { label: next[0], onClick: () => openEdit(r, next[1]) } : canProcess && r.status === 'Verified' ? { label: 'Amend report', onClick: () => openEdit(r) } : { label: 'View report', onClick: () => setReport(r) };
+    const msgLabel = canProcess ? 'Message the doctor' : 'Message radiology';
+    const isFinal = r.status === 'Verified' || r.status === 'Completed';
+    const primary = canProcess && next
+      ? { label: next[0], onClick: () => openEdit(r, next[1]) }
+      : canProcess && r.status === 'Verified'
+        ? { label: 'Amend report', onClick: () => openEdit(r) }
+        : canDoctor && r.status === 'Verified'
+          ? { label: 'Review report', onClick: () => setDocReview({ row: r, action: 'accept', note: '' }) }
+          : canDoctor && !isFinal && r.status !== 'Repeat Requested'
+            ? { label: 'Remind radiology', onClick: () => runDoctorAction(r, 'expedite') }
+            : { label: 'View report', onClick: () => setReport(r) };
+
     return (
       <ActionMenu
         primary={primary}
         items={[
           canProcess && { group: 'Work on this exam', label: 'Open full form', onClick: () => openEdit(r) },
+          canDoctor && r.status === 'Verified' && { group: 'Doctor review', label: 'Accept report', onClick: () => setDocReview({ row: r, action: 'accept', note: '' }) },
+          canDoctor && r.status === 'Verified' && { group: 'Doctor review', label: 'Accept & close visit', onClick: () => setDocReview({ row: r, action: 'accept_and_close', note: '' }) },
+          canDoctor && isFinal && { group: 'Doctor review', label: 'Request repeat exam', onClick: () => setDocReview({ row: r, action: 'request_repeat', note: '' }) },
           { group: 'Report', label: 'View / print report', onClick: () => setReport(r) },
-          { group: 'Team', label: `Message the doctor${counts[String(r.id)] ? ` (${counts[String(r.id)]})` : ''}`, onClick: () => setThreadFor(r) },
+          canDoctor && !isFinal && r.status !== 'Repeat Requested' && { group: 'Team', label: 'Remind radiology (urgent)', onClick: () => runDoctorAction(r, 'expedite') },
+          { group: 'Team', label: `${msgLabel}${counts[String(r.id)] ? ` (${counts[String(r.id)]})` : ''}`, onClick: () => setThreadFor(r) },
+          canDoctor && r.status === 'Requested' && { group: 'Order', label: 'Cancel order', tone: 'danger', onClick: () => cancelOrder(r) },
         ]}
       />
     );
@@ -327,6 +368,29 @@ export default function RadiologyView({ user, clinicName, notify }) {
               <button className="btn btn-primary" onClick={() => printRadReport(report)}>Print Report</button>
             </div>
           </>
+        )}
+      </Modal>
+
+      <Modal isOpen={Boolean(docReview)} onClose={() => setDocReview(null)} title={docReview ? `${docReview.row.exam_name} · ${docReview.row.request_no}` : ''}>
+        {docReview && (
+          <form onSubmit={(e) => { e.preventDefault(); runDoctorAction(docReview.row, docReview.action, docReview.note); }}>
+            <div className="form-field" style={{ marginBottom: 10 }}>
+              <label>Decision</label>
+              <select className="select" value={docReview.action} onChange={(e) => setDocReview({ ...docReview, action: e.target.value })}>
+                {docReview.row.status === 'Verified' && <option value="accept">Accept report (keep visit open)</option>}
+                {docReview.row.status === 'Verified' && <option value="accept_and_close">Accept report &amp; close visit</option>}
+                <option value="request_repeat">Request repeat exam</option>
+              </select>
+            </div>
+            <div className="form-field">
+              <label>{docReview.action === 'request_repeat' ? 'Reason for repeat *' : 'Clinical note (optional)'}</label>
+              <textarea className="textarea" rows="3" required={docReview.action === 'request_repeat'} value={docReview.note} onChange={(e) => setDocReview({ ...docReview, note: e.target.value })} />
+            </div>
+            <div className="modal-actions">
+              <button type="button" className="btn btn-secondary" onClick={() => setDocReview(null)}>Cancel</button>
+              <button type="submit" className={`btn ${docReview.action === 'request_repeat' ? 'btn-danger' : 'btn-primary'}`}>Confirm</button>
+            </div>
+          </form>
         )}
       </Modal>
     </>

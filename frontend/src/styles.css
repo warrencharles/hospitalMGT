@@ -905,8 +905,9 @@ td .badge + div, td div + .badge { margin-top: 4px; }
 .confirm-backdrop { z-index: 1400; }
 
 .notif-menu { width: min(380px, 92vw); max-height: 70vh; overflow-y: auto; }
-.notif-item { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; text-align: left; margin-bottom: 8px; cursor: pointer; font: inherit; border-top: 0; border-right: 0; border-bottom: 0; }
-.notif-item:disabled { cursor: default; }
+.notif-item { display: flex; flex-direction: column; align-items: stretch; gap: 4px; width: 100%; text-align: left; margin-bottom: 8px; border-top: 0; border-right: 0; border-bottom: 0; }
+.notif-main { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; text-align: left; background: none; border: 0; padding: 0; color: inherit; font: inherit; cursor: pointer; }
+.notif-main:disabled { cursor: default; }
 .notif-item strong { font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; }
 .notif-item span { font-size: 13px; line-height: 1.35; }
 .notif-item small { color: var(--primary); font-weight: 600; }
@@ -1511,6 +1512,28 @@ input[type="radio"] {
   border-color: rgba(15, 23, 42, 0.16);
 }
 
+.consult-tabs-bar {
+  position: sticky;
+  top: -18px;
+  z-index: 15;
+  background: var(--bg);
+  padding: 10px 0 10px;
+  margin: -6px 0 12px;
+  border-bottom: 1px solid rgba(15, 23, 42, 0.12);
+}
+
+.consult-tabs-bar .tabs {
+  display: flex;
+  width: 100%;
+}
+
+.consult-tabs-bar .tab-btn {
+  flex: 1 1 auto;
+  text-align: center;
+  padding: 8px 12px;
+  font-size: 13px;
+}
+
 .toast {
   z-index: 2000;
   background: linear-gradient(145deg, #16263a, #0b1421);
@@ -1557,8 +1580,8 @@ input[type="radio"] {
   padding: 22px 22px 18px;
   border-radius: 20px;
   background: var(--surface);
-  border: 1px solid rgba(255, 255, 255, 0.84);
-  box-shadow: 12px 12px 28px rgba(148, 163, 184, 0.68), -10px -10px 24px rgba(255, 255, 255, 0.94);
+  border: 1px solid rgba(15, 23, 42, 0.34);
+  box-shadow: 12px 14px 28px rgba(15, 23, 42, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.75);
 }
 
 .login-card .brand-row {

@@ -252,8 +252,8 @@ function handle_lab(PDO $pdo, string $method, ?int $id, array $user): never
                 if (!in_array($req['status'], ['Verified', 'Completed'], true)) {
                     json_response(['error' => 'Only verified results can be accepted by the doctor.'], 400);
                 }
-                $pdo->prepare("UPDATE lab_requests SET status = 'Completed', doctor_review_status = 'Accepted', doctor_review_notes = ?, doctor_reviewed_by = ?, doctor_reviewed_at = ?, is_urgent_ping = 0 WHERE id = ?")
-                    ->execute([$note, $user['uid'], $now, $id]);
+                $pdo->prepare("UPDATE lab_requests SET status = 'Completed', doctor_review_status = 'Accepted', doctor_review_notes = ?, doctor_reviewed_by = ?, doctor_reviewed_at = ?, is_urgent_ping = 0, ack_by = COALESCE(ack_by, ?), ack_at = COALESCE(ack_at, ?) WHERE id = ?")
+                    ->execute([$note, $user['uid'], $now, $user['uid'], $now, $id]);
                 if ($docAction === 'accept_and_close') {
                     $pdo->prepare("UPDATE encounters SET status = 'Completed', completed_at = COALESCE(completed_at, ?) WHERE id = ?")->execute([$now, $req['encounter_id']]);
                     $pdo->prepare("UPDATE consultations SET status = 'Completed', completed_at = COALESCE(completed_at, ?) WHERE encounter_id = ? AND status != 'Completed'")->execute([$now, $req['encounter_id']]);
@@ -439,8 +439,8 @@ function handle_radiology(PDO $pdo, string $method, ?int $id, array $user): neve
                 if (!in_array($req['status'], ['Verified', 'Completed'], true)) {
                     json_response(['error' => 'Only verified reports can be accepted by the doctor.'], 400);
                 }
-                $pdo->prepare("UPDATE imaging_requests SET status = 'Completed', doctor_review_status = 'Accepted', doctor_review_notes = ?, doctor_reviewed_by = ?, doctor_reviewed_at = ?, is_urgent_ping = 0 WHERE id = ?")
-                    ->execute([$note, $user['uid'], $now, $id]);
+                $pdo->prepare("UPDATE imaging_requests SET status = 'Completed', doctor_review_status = 'Accepted', doctor_review_notes = ?, doctor_reviewed_by = ?, doctor_reviewed_at = ?, is_urgent_ping = 0, ack_by = COALESCE(ack_by, ?), ack_at = COALESCE(ack_at, ?) WHERE id = ?")
+                    ->execute([$note, $user['uid'], $now, $user['uid'], $now, $id]);
                 if ($docAction === 'accept_and_close') {
                     $pdo->prepare("UPDATE encounters SET status = 'Completed', completed_at = COALESCE(completed_at, ?) WHERE id = ?")->execute([$now, $req['encounter_id']]);
                     $pdo->prepare("UPDATE consultations SET status = 'Completed', completed_at = COALESCE(completed_at, ?) WHERE encounter_id = ? AND status != 'Completed'")->execute([$now, $req['encounter_id']]);

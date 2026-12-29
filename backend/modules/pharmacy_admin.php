@@ -440,8 +440,21 @@ function handle_reports(PDO $pdo, array $user): never
     ]);
 }
 
+function ensure_alert_dismissals_table(PDO $pdo): void
+{
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS alert_dismissals (
+            user_id INTEGER NOT NULL,
+            alert_key TEXT NOT NULL,
+            dismissed_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+            PRIMARY KEY (user_id, alert_key)
+        )
+    ");
+}
+
 function handle_notifications(PDO $pdo, array $user): never
 {
+    ensure_alert_dismissals_table($pdo);
     $alerts = [];
 
     if (has_perm($user, 'alerts.stock')) {
@@ -460,16 +473,30 @@ function handle_notifications(PDO $pdo, array $user): never
     }
 
     if (has_perm($user, 'alerts.critical')) {
-        $criticalLabs = $pdo->query("SELECT l.request_no, l.test_name, l.result_value, p.full_name, p.mrn FROM lab_requests l JOIN patients p ON p.id = l.patient_id WHERE l.is_critical = 1 AND l.ack_at IS NULL ORDER BY l.id DESC LIMIT 10")->fetchAll();
+        $criticalLabs = $pdo->query("SELECT l.id, l.request_no, l.test_name, l.result_value, p.full_name, p.mrn FROM lab_requests l JOIN patients p ON p.id = l.patient_id WHERE l.is_critical = 1 AND l.ack_at IS NULL AND l.status != 'Completed' ORDER BY l.id DESC LIMIT 10")->fetchAll();
         foreach ($criticalLabs as $cl) {
-            $alerts[] = ['type' => 'danger', 'category' => 'Critical Lab', 'message' => "{$cl['request_no']}: {$cl['test_name']} for {$cl['full_name']} ({$cl['mrn']}) = {$cl['result_value']}."];
+            $alerts[] = [
+                'type' => 'danger',
+                'category' => 'Critical Lab',
+                'message' => "{$cl['request_no']}: {$cl['test_name']} for {$cl['full_name']} ({$cl['mrn']}) = {$cl['result_value']}.",
+                'ref_type' => 'lab',
+                'ref_id' => (int)$cl['id'],
+                'resolvable' => true,
+            ];
         }
     }
 
     if (has_perm($user, 'alerts.imaging')) {
-        $criticalRads = $pdo->query("SELECT r.request_no, r.exam_name, p.full_name, p.mrn FROM imaging_requests r JOIN patients p ON p.id = r.patient_id WHERE r.is_critical = 1 AND r.ack_at IS NULL ORDER BY r.id DESC LIMIT 10")->fetchAll();
+        $criticalRads = $pdo->query("SELECT r.id, r.request_no, r.exam_name, p.full_name, p.mrn FROM imaging_requests r JOIN patients p ON p.id = r.patient_id WHERE r.is_critical = 1 AND r.ack_at IS NULL AND r.status != 'Completed' ORDER BY r.id DESC LIMIT 10")->fetchAll();
         foreach ($criticalRads as $cr) {
-            $alerts[] = ['type' => 'danger', 'category' => 'Critical Imaging', 'message' => "{$cr['request_no']}: {$cr['exam_name']} for {$cr['full_name']} ({$cr['mrn']}) has a critical finding."];
+            $alerts[] = [
+                'type' => 'danger',
+                'category' => 'Critical Imaging',
+                'message' => "{$cr['request_no']}: {$cr['exam_name']} for {$cr['full_name']} ({$cr['mrn']}) has a critical finding.",
+                'ref_type' => 'radiology',
+                'ref_id' => (int)$cr['id'],
+                'resolvable' => true,
+            ];
         }
     }
 
@@ -477,17 +504,31 @@ function handle_notifications(PDO $pdo, array $user): never
         $now = time();
         $locked = (int)$pdo->query("SELECT COUNT(*) FROM users WHERE locked_until > $now")->fetchColumn();
         if ($locked > 0) $alerts[] = ['type' => 'warning', 'category' => 'Locked Accounts', 'message' => "$locked account(s) are locked after failed sign-ins."];
-        $failed = (int)$pdo->query("SELECT COUNT(*) FROM login_history WHERE success = 0 AND created_at >= datetime('now','localtime','-1 day')")->fetchColumn();
-        if ($failed > 5) $alerts[] = ['type' => 'danger', 'category' => 'Failed Sign-ins', 'message' => "$failed failed sign-ins in the last 24 hours."];
+
+        $dStmt = $pdo->prepare("SELECT dismissed_at FROM alert_dismissals WHERE user_id = ? AND alert_key = 'failed_signins'");
+        $dStmt->execute([$user['uid']]);
+        $since = $dStmt->fetchColumn() ?: date('Y-m-d H:i:s', time() - 86400);
+        $fStmt = $pdo->prepare("SELECT COUNT(*) FROM login_history WHERE success = 0 AND created_at > ? AND created_at >= datetime('now','localtime','-1 day')");
+        $fStmt->execute([$since]);
+        $failed = (int)$fStmt->fetchColumn();
+        if ($failed > 5) {
+            $alerts[] = [
+                'type' => 'danger',
+                'category' => 'Failed Sign-ins',
+                'message' => "$failed failed sign-ins since last review.",
+                'alert_key' => 'failed_signins',
+                'resolvable' => true,
+            ];
+        }
         $last = list_backup_files()[0]['created_at'] ?? null;
         if (!$last || time() - strtotime($last) > 36 * 3600) $alerts[] = ['type' => 'danger', 'category' => 'Backup Overdue', 'message' => $last ? "Last backup was $last." : 'No backup has been made yet.'];
     }
 
     if (has_perm($user, 'alerts.emergency')) {
-        $em = $pdo->query("SELECT e.reason, e.expires_at, e.created_at, u.full_name FROM emergency_access_logs e JOIN users u ON u.id = e.user_id WHERE e.created_at >= datetime('now','localtime','-1 day') ORDER BY e.id DESC LIMIT 5")->fetchAll();
+        $now = time();
+        $em = $pdo->query("SELECT e.reason, e.expires_at, e.created_at, u.full_name FROM emergency_access_logs e JOIN users u ON u.id = e.user_id WHERE e.expires_at > $now ORDER BY e.id DESC LIMIT 5")->fetchAll();
         foreach ($em as $x) {
-            $live = (int)$x['expires_at'] > time();
-            $alerts[] = ['type' => $live ? 'danger' : 'warning', 'category' => 'Emergency Access', 'message' => "{$x['full_name']} " . ($live ? 'has emergency access right now' : 'used emergency access') . " ({$x['created_at']}): " . $x['reason']];
+            $alerts[] = ['type' => 'danger', 'category' => 'Emergency Access', 'message' => "{$x['full_name']} has emergency access active right now ({$x['created_at']}): " . $x['reason']];
         }
     }
 
@@ -495,8 +536,59 @@ function handle_notifications(PDO $pdo, array $user): never
     $total = array_sum($pending);
     if ($total > 0) $alerts[] = ['type' => 'warning', 'category' => 'Approvals', 'message' => "$total request(s) awaiting your approval."];
 
-    foreach (unread_message_alerts($pdo, $user) as $m) $alerts[] = $m;
+    foreach (unread_message_alerts($pdo, $user) as $m) {
+        $m['resolvable'] = true;
+        $alerts[] = $m;
+    }
     json_response($alerts);
+}
+
+function handle_notification_resolve(PDO $pdo, array $user): never
+{
+    ensure_alert_dismissals_table($pdo);
+    $body = read_json_body();
+    $category = trim((string)($body['category'] ?? ''));
+    $refType = trim((string)($body['ref_type'] ?? ''));
+    $refId = (int)($body['ref_id'] ?? 0);
+    $alertKey = trim((string)($body['alert_key'] ?? ''));
+    $now = date('Y-m-d H:i:s');
+
+    if ($category === 'New message' && $refType !== '' && $refId > 0) {
+        $stmt = $pdo->prepare('SELECT COALESCE(MAX(id), 0) FROM order_comments WHERE ref_type = ? AND ref_id = ?');
+        $stmt->execute([$refType, $refId]);
+        $maxId = (int)$stmt->fetchColumn();
+        if ($maxId > 0) {
+            $pdo->prepare('INSERT INTO thread_reads (user_id, ref_type, ref_id, last_id) VALUES (?, ?, ?, ?) ON CONFLICT(user_id, ref_type, ref_id) DO UPDATE SET last_id = MAX(last_id, excluded.last_id)')
+                ->execute([$user['uid'], $refType, $refId, $maxId]);
+        }
+        bump_sync_rev($pdo);
+        json_response(['ok' => true]);
+    }
+
+    if ($category === 'Critical Lab' && $refId > 0) {
+        require_perm($user, 'alerts.critical', 'consultation.write', 'lab.process');
+        $pdo->prepare('UPDATE lab_requests SET ack_by = ?, ack_at = ? WHERE id = ?')->execute([$user['uid'], $now, $refId]);
+        log_audit($pdo, $user, 'CRITICAL_LAB_ACKNOWLEDGED', 'lab_requests', (string)$refId, 'Alert marked solved');
+        bump_sync_rev($pdo);
+        json_response(['ok' => true]);
+    }
+
+    if ($category === 'Critical Imaging' && $refId > 0) {
+        require_perm($user, 'alerts.imaging', 'consultation.write', 'radiology.process');
+        $pdo->prepare('UPDATE imaging_requests SET ack_by = ?, ack_at = ? WHERE id = ?')->execute([$user['uid'], $now, $refId]);
+        log_audit($pdo, $user, 'CRITICAL_RAD_ACKNOWLEDGED', 'imaging_requests', (string)$refId, 'Alert marked solved');
+        bump_sync_rev($pdo);
+        json_response(['ok' => true]);
+    }
+
+    if ($alertKey !== '') {
+        $pdo->prepare('INSERT INTO alert_dismissals (user_id, alert_key, dismissed_at) VALUES (?, ?, ?) ON CONFLICT(user_id, alert_key) DO UPDATE SET dismissed_at = excluded.dismissed_at')
+            ->execute([$user['uid'], $alertKey, $now]);
+        bump_sync_rev($pdo);
+        json_response(['ok' => true]);
+    }
+
+    json_response(['error' => 'This alert resolves automatically when the underlying issue is fixed.'], 400);
 }
 
 function handle_admin_users(PDO $pdo, string $method, ?int $id, array $user): never

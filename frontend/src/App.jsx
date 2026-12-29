@@ -121,6 +121,7 @@ export default function App() {
   const [nowSec, setNowSec] = useState(Math.floor(Date.now() / 1000));
   const [emConfirmEnd, setEmConfirmEnd] = useState(false);
   const [pendingApprovals, setPendingApprovals] = useState(0);
+  const [pendingConsultVisitId, setPendingConsultVisitId] = useState(null);
 
   function loadClinicAndAlerts() {
     apiFetch('/api/health')
@@ -288,6 +289,23 @@ export default function App() {
     return () => { mo.disconnect(); clearTimeout(timer); };
   }, []);
 
+  async function resolveAlert(n) {
+    try {
+      await apiFetch('/api/notifications/resolve', {
+        method: 'POST',
+        body: JSON.stringify({
+          category: n.category,
+          ref_type: n.ref_type || '',
+          ref_id: n.ref_id || 0,
+          alert_key: n.alert_key || '',
+        }),
+      });
+      loadClinicAndAlerts();
+    } catch (err) {
+      notify(err.message);
+    }
+  }
+
   function alertTarget(n) {
     const can = (...p) => hasPerm(user, ...p);
     const first = (...pairs) => pairs.find(([perm]) => can(perm))?.[1] || null;
@@ -310,6 +328,11 @@ export default function App() {
   function selectTab(tabId) {
     setActiveTab(tabId);
     setMenuOpen(false);
+  }
+
+  function openConsultForVisit(visitId) {
+    setPendingConsultVisitId(visitId);
+    selectTab('consultation');
   }
 
   if (!user) {
@@ -426,17 +449,31 @@ export default function App() {
                     notifications.map((n, idx) => {
                       const target = alertTarget(n);
                       return (
-                        <button
-                          key={idx}
-                          type="button"
-                          className={`notif-item ${n.type === 'danger' ? 'alert-error' : n.type === 'info' ? 'alert-info' : 'alert-warning'}`}
-                          disabled={!target}
-                          onClick={() => { if (target) { selectTab(target); setNotifOpen(false); } }}
-                        >
-                          <strong>{n.category}</strong>
-                          <span>{n.message}</span>
-                          {target && <small>Open ›</small>}
-                        </button>
+                        <div key={idx} className={`notif-item ${n.type === 'danger' ? 'alert-error' : n.type === 'info' ? 'alert-info' : 'alert-warning'}`}>
+                          <button
+                            type="button"
+                            className="notif-main"
+                            disabled={!target}
+                            onClick={() => {
+                              if (n.category === 'New message') resolveAlert(n);
+                              if (target) { selectTab(target); setNotifOpen(false); }
+                            }}
+                          >
+                            <strong>{n.category}</strong>
+                            <span>{n.message}</span>
+                            {target && <small>Open ›</small>}
+                          </button>
+                          {n.resolvable && (
+                            <button
+                              type="button"
+                              className="link-btn"
+                              style={{ alignSelf: 'flex-end', padding: '2px 0 0' }}
+                              onClick={(e) => { e.stopPropagation(); resolveAlert(n); }}
+                            >
+                              {n.category === 'New message' ? 'Mark read' : 'Mark solved'}
+                            </button>
+                          )}
+                        </div>
                       );
                     })
                   )}
@@ -463,12 +500,12 @@ export default function App() {
           {activeTab === 'dashboard' && !isSystemAdmin && (
             <DashboardView user={user} currency={clinicInfo.currency} notify={notify} goTo={selectTab} />
           )}
-          {activeTab === 'registration' && <RegistrationVisitsView user={user} notify={notify} />}
+          {activeTab === 'registration' && <RegistrationVisitsView user={user} notify={notify} goTo={selectTab} onOpenConsultation={openConsultForVisit} />}
           {activeTab === 'billing' && (
             <BillingView user={user} currency={clinicInfo.currency} clinicName={clinicInfo.clinic_name} notify={notify} />
           )}
-          {activeTab === 'nursing' && <NursingView user={user} notify={notify} />}
-          {activeTab === 'consultation' && <ConsultationView user={user} notify={notify} />}
+          {activeTab === 'nursing' && <NursingView user={user} notify={notify} goTo={selectTab} onOpenConsultation={openConsultForVisit} />}
+          {activeTab === 'consultation' && <ConsultationView user={user} notify={notify} pendingVisitId={pendingConsultVisitId} onClearPendingVisit={() => setPendingConsultVisitId(null)} />}
           {activeTab === 'laboratory' && <LaboratoryView user={user} clinicName={clinicInfo.clinic_name} notify={notify} />}
           {activeTab === 'radiology' && <RadiologyView user={user} clinicName={clinicInfo.clinic_name} notify={notify} />}
           {activeTab === 'pharmacy' && <PharmacyView user={user} currency={clinicInfo.currency} notify={notify} />}

@@ -53,7 +53,7 @@ function calcAge(dob) {
   return `${Math.max(0, Math.floor(diff / 31557600000))} yrs`;
 }
 
-export default function RegistrationVisitsView({ user, notify }) {
+export default function RegistrationVisitsView({ user, notify, goTo, onOpenConsultation }) {
   const confirm = useConfirm();
   const [tab, setTab] = useState('patients');
   const [patients, setPatients] = useState([]);
@@ -364,8 +364,17 @@ export default function RegistrationVisitsView({ user, notify }) {
                     <td style={{ fontSize: 12, color: 'var(--muted)' }}>{e.created_at}</td>
                     <td className="row-actions">
                       <ActionMenu
+                        primary={
+                          hasPerm(user, 'consultation.write')
+                            ? { label: 'Open consultation', onClick: () => onOpenConsultation?.(e.id) }
+                            : hasPerm(user, 'nursing.record') && e.approval_status === 'Approved' && ['Registered', 'Triage'].includes(e.status)
+                              ? { label: 'Go to Triage', onClick: () => goTo?.('nursing') }
+                              : { label: 'Open record', onClick: () => viewHistory(e.patient_id) }
+                        }
                         label="Actions"
                         items={[
+                          { group: 'Patient', label: 'Open patient record', onClick: () => viewHistory(e.patient_id) },
+                          hasPerm(user, 'consultation.write') && { group: 'Clinical', label: 'Open consultation', onClick: () => onOpenConsultation?.(e.id) },
                           { group: 'Team', label: 'Messages about this visit', onClick: () => setThreadVisit(e) },
                           hasPerm(user, 'visits.cancel') && e.approval_status !== 'Approved' && { group: 'Danger zone', label: 'Cancel this visit', tone: 'danger', onClick: () => cancelVisit(e) },
                         ]}
@@ -561,11 +570,37 @@ export default function RegistrationVisitsView({ user, notify }) {
               {historyPatient.gender} · {calcAge(historyPatient.dob)} · Phone: {historyPatient.phone} · Allergies: {historyPatient.allergies || 'None'}
             </p>
             <h4>Visits ({historyPatient.encounters?.length || 0})</h4>
-            <ul>
-              {(historyPatient.encounters || []).map((e) => (
-                <li key={e.id}><strong>{e.visit_no}</strong> ({e.created_at}) — {e.department} [{e.status}]</li>
-              ))}
-            </ul>
+            {(historyPatient.encounters || []).length === 0 ? (
+              <p className="muted">No visits recorded yet.</p>
+            ) : (
+              <div className="table-wrap" style={{ marginBottom: 12 }}>
+                <table>
+                  <thead><tr><th>Visit #</th><th>Department</th><th>Status</th><th>Created</th><th>Actions</th></tr></thead>
+                  <tbody>
+                    {(historyPatient.encounters || []).map((e) => (
+                      <tr key={e.id}>
+                        <td><strong>{e.visit_no}</strong></td>
+                        <td>{e.department}</td>
+                        <td><span className={`badge ${e.status === 'Completed' ? 'badge-success' : 'badge-info'}`}>{e.status}</span></td>
+                        <td style={{ fontSize: 12, color: 'var(--muted)' }}>{e.created_at}</td>
+                        <td className="row-actions">
+                          <div className="action-cell">
+                            {hasPerm(user, 'consultation.write') && (
+                              <button type="button" className="btn btn-primary btn-sm" onClick={() => { setHistoryPatient(null); onOpenConsultation?.(e.id); }}>
+                                Open consultation
+                              </button>
+                            )}
+                            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setThreadVisit({ ...e, patient_name: historyPatient.full_name })}>
+                              Messages
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
             {historyPatient.consultations && (
               <>
                 <h4>Consultations ({historyPatient.consultations.length})</h4>
@@ -577,7 +612,22 @@ export default function RegistrationVisitsView({ user, notify }) {
               </>
             )}
             <div className="modal-actions">
-              <button className="btn btn-primary" onClick={() => setHistoryPatient(null)}>Close</button>
+              {hasPerm(user, 'patients.edit') && (
+                <button type="button" className="btn btn-secondary" onClick={() => { const p = historyPatient; setHistoryPatient(null); openEditPatient(p); }}>
+                  Edit details
+                </button>
+              )}
+              {hasPerm(user, 'visits.create') && (
+                <button type="button" className="btn btn-accent" onClick={() => { const p = historyPatient; setHistoryPatient(null); openNewVisit(p); }}>
+                  + New visit
+                </button>
+              )}
+              {hasPerm(user, 'consultation.write') && historyPatient.encounters?.[0] && (
+                <button type="button" className="btn btn-primary" onClick={() => { const vid = historyPatient.encounters[0].id; setHistoryPatient(null); onOpenConsultation?.(vid); }}>
+                  Open latest consultation
+                </button>
+              )}
+              <button type="button" className="btn btn-secondary" onClick={() => setHistoryPatient(null)}>Close</button>
             </div>
           </>
         )}

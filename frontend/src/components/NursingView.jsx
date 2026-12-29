@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { apiFetch, hasPerm } from '../api.js';
 import { useRealtimeSync } from '../useRealtimeSync.js';
 import Drawer from '../Drawer.jsx';
+import Modal from '../Modal.jsx';
+import ActionMenu from '../ActionMenu.jsx';
 import EmergencyPanel from './EmergencyPanel.jsx';
 import Thread from '../Thread.jsx';
 
@@ -21,10 +23,12 @@ const EMPTY_VITALS = {
   refer_to_doctor: true,
 };
 
-export default function NursingView({ user, notify }) {
+export default function NursingView({ user, notify, onOpenConsultation }) {
   const [encounters, setEncounters] = useState([]);
   const [assessments, setAssessments] = useState([]);
   const [selectedVisit, setSelectedVisit] = useState(null);
+  const [viewVitals, setViewVitals] = useState(null);
+  const [threadVisit, setThreadVisit] = useState(null);
   const [form, setForm] = useState(EMPTY_VITALS);
   const [extraVitals, setExtraVitals] = useState([]);
   const [allergies, setAllergies] = useState('');
@@ -103,12 +107,20 @@ export default function NursingView({ user, notify }) {
                     <td><strong>{v.patient_name}</strong><div style={{ fontSize: 11, color: 'var(--muted)' }}>{v.mrn}</div></td>
                     <td>{v.chief_reason || '-'}</td>
                     <td><span className="badge badge-success">Approved</span></td>
-                    <td>
-                      {hasPerm(user, 'nursing.record') && (
-                        <button className="btn btn-primary btn-sm" onClick={() => { setSelectedVisit(v); setForm(EMPTY_VITALS); setExtraVitals([]); }}>
-                          Select &amp; Record Vitals
-                        </button>
-                      )}
+                    <td className="row-actions">
+                      <ActionMenu
+                        primary={
+                          hasPerm(user, 'nursing.record')
+                            ? { label: 'Select & Record Vitals', onClick: () => { setSelectedVisit(v); setForm(EMPTY_VITALS); setExtraVitals([]); } }
+                            : hasPerm(user, 'consultation.write')
+                              ? { label: 'Open consultation', onClick: () => onOpenConsultation?.(v.id) }
+                              : { label: 'Message nurse', onClick: () => setThreadVisit(v) }
+                        }
+                        items={[
+                          hasPerm(user, 'consultation.write') && hasPerm(user, 'nursing.record') && { group: 'Clinical', label: 'Open consultation', onClick: () => onOpenConsultation?.(v.id) },
+                          { group: 'Team', label: hasPerm(user, 'nursing.record') ? 'Message team' : 'Message nurse', onClick: () => setThreadVisit(v) },
+                        ]}
+                      />
                     </td>
                   </tr>
                 ))
@@ -123,7 +135,7 @@ export default function NursingView({ user, notify }) {
         <div className="table-wrap">
           <table>
             <thead>
-              <tr><th>Visit #</th><th>Patient</th><th>BP / Pulse</th><th>Temp / SpO2 / RR</th><th>BMI</th><th>Triage</th><th>Nurse</th></tr>
+              <tr><th>Visit #</th><th>Patient</th><th>BP / Pulse</th><th>Temp / SpO2 / RR</th><th>BMI</th><th>Triage</th><th>Nurse</th><th></th></tr>
             </thead>
             <tbody>
               {assessments.map((a) => (
@@ -139,6 +151,19 @@ export default function NursingView({ user, notify }) {
                     </span>
                   </td>
                   <td>{a.nurse_name || '-'}</td>
+                  <td className="row-actions">
+                    <ActionMenu
+                      primary={
+                        hasPerm(user, 'consultation.write')
+                          ? { label: 'Open consultation', onClick: () => onOpenConsultation?.(a.encounter_id) }
+                          : { label: 'View vitals', onClick: () => setViewVitals(a) }
+                      }
+                      items={[
+                        { group: 'Assessment', label: 'View full vitals & notes', onClick: () => setViewVitals(a) },
+                        { group: 'Team', label: hasPerm(user, 'nursing.record') ? 'Message doctor / team' : 'Message nurse', onClick: () => setThreadVisit({ id: a.encounter_id, visit_no: a.visit_no, patient_name: a.patient_name }) },
+                      ]}
+                    />
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -223,6 +248,35 @@ export default function NursingView({ user, notify }) {
           </>
         )}
       </Drawer>
+
+      <Modal isOpen={Boolean(viewVitals)} onClose={() => setViewVitals(null)} title={viewVitals ? `Nursing Assessment — ${viewVitals.patient_name} (${viewVitals.visit_no})` : ''}>
+        {viewVitals && (
+          <>
+            <dl className="kv" style={{ marginBottom: 12 }}>
+              <dt>Blood Pressure</dt><dd>{viewVitals.bp_systolic || '-'}/{viewVitals.bp_diastolic || '-'} mmHg</dd>
+              <dt>Pulse / Resp. Rate</dt><dd>{viewVitals.pulse_rate || '-'} bpm · {viewVitals.respiratory_rate || '-'} /min</dd>
+              <dt>Temperature / SpO₂</dt><dd>{viewVitals.temperature || '-'} °C · {viewVitals.spo2 || '-'}%</dd>
+              <dt>Weight / Height / BMI</dt><dd>{viewVitals.weight_kg || '-'} kg · {viewVitals.height_cm || '-'} cm · BMI {viewVitals.bmi || '-'}</dd>
+              <dt>Pain / Triage</dt><dd>{viewVitals.pain_score ?? 0}/10 · <strong>{viewVitals.triage_category}</strong></dd>
+              <dt>Initial Assessment</dt><dd>{viewVitals.initial_assessment || '-'}</dd>
+              <dt>Nursing Notes</dt><dd>{viewVitals.nursing_notes || '-'}</dd>
+              <dt>Recorded By</dt><dd>{viewVitals.nurse_name || '-'} ({viewVitals.created_at})</dd>
+            </dl>
+            <div className="modal-actions">
+              {hasPerm(user, 'consultation.write') && (
+                <button type="button" className="btn btn-primary" onClick={() => { const eid = viewVitals.encounter_id; setViewVitals(null); onOpenConsultation?.(eid); }}>
+                  Open consultation
+                </button>
+              )}
+              <button type="button" className="btn btn-secondary" onClick={() => setViewVitals(null)}>Close</button>
+            </div>
+          </>
+        )}
+      </Modal>
+
+      <Modal isOpen={Boolean(threadVisit)} onClose={() => setThreadVisit(null)} title={threadVisit ? `Messages · ${threadVisit.visit_no} · ${threadVisit.patient_name}` : ''} maxWidth={560}>
+        {threadVisit && <Thread type="visit" id={threadVisit.id} user={user} notify={notify} placeholder="e.g. Please recheck temperature or send patient to Room 2" />}
+      </Modal>
     </>
   );
 }

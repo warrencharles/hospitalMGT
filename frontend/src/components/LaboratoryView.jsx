@@ -145,6 +145,31 @@ export default function LaboratoryView({ user, clinicName, notify }) {
   const shown = filter === 'all' ? requests : requests.filter((r) => FILTERS[filter].includes(r.status));
   const n = (k) => requests.filter((r) => FILTERS[k].includes(r.status)).length;
   const canProcess = hasPerm(user, 'lab.process');
+  const canDoctor = hasPerm(user, 'consultation.write');
+  const [docReview, setDocReview] = useState(null);
+
+  async function runDoctorAction(r, action, note = '') {
+    try {
+      await apiFetch(`/api/lab/${r.id}`, { method: 'PATCH', body: JSON.stringify({ doctor_action: action, note }) });
+      notify(action === 'expedite' ? 'Urgent reminder sent to laboratory' : action === 'request_repeat' ? 'Repeat test requested' : action === 'accept_and_close' ? 'Result accepted & visit closed' : 'Result accepted');
+      setDocReview(null);
+      loadLabs();
+    } catch (err) {
+      notify(err.message);
+    }
+  }
+
+  async function cancelOrder(r) {
+    const ok = await confirm({ title: `Cancel ${r.test_name}?`, message: 'Only uncollected Requested orders can be cancelled. The unpaid charge is removed.', confirmLabel: 'Cancel order', tone: 'danger' });
+    if (!ok) return;
+    try {
+      await apiFetch(`/api/lab/${r.id}`, { method: 'DELETE' });
+      notify(`Cancelled ${r.request_no}`);
+      loadLabs();
+    } catch (err) {
+      notify(err.message);
+    }
+  }
 
   function rowActions(r) {
     const next = {
@@ -154,15 +179,31 @@ export default function LaboratoryView({ user, clinicName, notify }) {
       'Results Entered': ['Verify & send', 'Verified'],
       'Repeat Requested': ['Redo test', 'Specimen Collected'],
     }[r.status];
-    const primary = canProcess && next ? { label: next[0], onClick: () => openProcess(r, next[1]) } : canProcess && r.status === 'Verified' ? { label: 'Amend result', onClick: () => openProcess(r) } : { label: 'View report', onClick: () => setReport(r) };
+    const msgLabel = canProcess ? 'Message the doctor' : 'Message laboratory';
+    const isFinal = r.status === 'Verified' || r.status === 'Completed';
+    const primary = canProcess && next
+      ? { label: next[0], onClick: () => openProcess(r, next[1]) }
+      : canProcess && r.status === 'Verified'
+        ? { label: 'Amend result', onClick: () => openProcess(r) }
+        : canDoctor && r.status === 'Verified'
+          ? { label: 'Review result', onClick: () => setDocReview({ row: r, action: 'accept', note: '' }) }
+          : canDoctor && !isFinal && r.status !== 'Rejected' && r.status !== 'Repeat Requested'
+            ? { label: 'Remind lab', onClick: () => runDoctorAction(r, 'expedite') }
+            : { label: 'View report', onClick: () => setReport(r) };
+
     return (
       <ActionMenu
         primary={primary}
         items={[
           canProcess && { group: 'Work on this test', label: 'Open full form', onClick: () => openProcess(r) },
           canProcess && !['Rejected', 'Verified', 'Completed'].includes(r.status) && { group: 'Work on this test', label: 'Reject specimen', tone: 'danger', onClick: () => openProcess(r, 'Rejected') },
+          canDoctor && r.status === 'Verified' && { group: 'Doctor review', label: 'Accept result', onClick: () => setDocReview({ row: r, action: 'accept', note: '' }) },
+          canDoctor && r.status === 'Verified' && { group: 'Doctor review', label: 'Accept & close visit', onClick: () => setDocReview({ row: r, action: 'accept_and_close', note: '' }) },
+          canDoctor && isFinal && { group: 'Doctor review', label: 'Request repeat test', onClick: () => setDocReview({ row: r, action: 'request_repeat', note: '' }) },
           { group: 'Report', label: 'View / print report', onClick: () => setReport(r) },
-          { group: 'Team', label: `Message the doctor${counts[String(r.id)] ? ` (${counts[String(r.id)]})` : ''}`, onClick: () => setThreadFor(r) },
+          canDoctor && !isFinal && r.status !== 'Repeat Requested' && { group: 'Team', label: 'Remind lab (urgent)', onClick: () => runDoctorAction(r, 'expedite') },
+          { group: 'Team', label: `${msgLabel}${counts[String(r.id)] ? ` (${counts[String(r.id)]})` : ''}`, onClick: () => setThreadFor(r) },
+          canDoctor && r.status === 'Requested' && { group: 'Order', label: 'Cancel order', tone: 'danger', onClick: () => cancelOrder(r) },
         ]}
       />
     );
@@ -219,7 +260,29 @@ export default function LaboratoryView({ user, clinicName, notify }) {
           <>
             <button type="button" className="btn btn-secondary" onClick={() => setEditing(null)}>Cancel</button>
             <button type="submit" form="lab-form" className="btn btn-primary">{form.status === 'Verified' ? 'Verify & send to doctor' : 'Save update'}</button>
-          </>
+            <Modal isOpen={Boolean(docReview)} onClose={() => setDocReview(null)} title={docReview ? `${docReview.row.test_name} · ${docReview.row.request_no}` : ''}>
+        {docReview && (
+          <form onSubmit={(e) => { e.preventDefault(); runDoctorAction(docReview.row, docReview.action, docReview.note); }}>
+            <div className="form-field" style={{ marginBottom: 10 }}>
+              <label>Decision</label>
+              <select className="select" value={docReview.action} onChange={(e) => setDocReview({ ...docReview, action: e.target.value })}>
+                {docReview.row.status === 'Verified' && <option value="accept">Accept result (keep visit open)</option>}
+                {docReview.row.status === 'Verified' && <option value="accept_and_close">Accept result &amp; close visit</option>}
+                <option value="request_repeat">Request repeat test</option>
+              </select>
+            </div>
+            <div className="form-field">
+              <label>{docReview.action === 'request_repeat' ? 'Reason for repeat *' : 'Clinical note (optional)'}</label>
+              <textarea className="textarea" rows="3" required={docReview.action === 'request_repeat'} value={docReview.note} onChange={(e) => setDocReview({ ...docReview, note: e.target.value })} />
+            </div>
+            <div className="modal-actions">
+              <button type="button" className="btn btn-secondary" onClick={() => setDocReview(null)}>Cancel</button>
+              <button type="submit" className={`btn ${docReview.action === 'request_repeat' ? 'btn-danger' : 'btn-primary'}`}>Confirm</button>
+            </div>
+          </form>
+        )}
+      </Modal>
+    </>
         )}
       >
         {editing && (
@@ -327,6 +390,28 @@ export default function LaboratoryView({ user, clinicName, notify }) {
               <button className="btn btn-primary" onClick={() => printLabReport(report)}>Print Report</button>
             </div>
           </>
+        )}
+      </Modal>
+      <Modal isOpen={Boolean(docReview)} onClose={() => setDocReview(null)} title={docReview ? `${docReview.row.test_name} · ${docReview.row.request_no}` : ''}>
+        {docReview && (
+          <form onSubmit={(e) => { e.preventDefault(); runDoctorAction(docReview.row, docReview.action, docReview.note); }}>
+            <div className="form-field" style={{ marginBottom: 10 }}>
+              <label>Decision</label>
+              <select className="select" value={docReview.action} onChange={(e) => setDocReview({ ...docReview, action: e.target.value })}>
+                {docReview.row.status === 'Verified' && <option value="accept">Accept result (keep visit open)</option>}
+                {docReview.row.status === 'Verified' && <option value="accept_and_close">Accept result &amp; close visit</option>}
+                <option value="request_repeat">Request repeat test</option>
+              </select>
+            </div>
+            <div className="form-field">
+              <label>{docReview.action === 'request_repeat' ? 'Reason for repeat *' : 'Clinical note (optional)'}</label>
+              <textarea className="textarea" rows="3" required={docReview.action === 'request_repeat'} value={docReview.note} onChange={(e) => setDocReview({ ...docReview, note: e.target.value })} />
+            </div>
+            <div className="modal-actions">
+              <button type="button" className="btn btn-secondary" onClick={() => setDocReview(null)}>Cancel</button>
+              <button type="submit" className={`btn ${docReview.action === 'request_repeat' ? 'btn-danger' : 'btn-primary'}`}>Confirm</button>
+            </div>
+          </form>
         )}
       </Modal>
     </>

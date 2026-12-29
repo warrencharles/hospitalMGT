@@ -10,7 +10,7 @@ import ActionMenu from '../ActionMenu.jsx';
 import Thread from '../Thread.jsx';
 import { LAB_FLOW, RAD_FLOW, Pipeline, statusFor, statusTone } from '../statusFlow.jsx';
 
-export default function ConsultationView({ user, notify }) {
+export default function ConsultationView({ user, notify, pendingVisitId, onClearPendingVisit }) {
   const confirm = useConfirm();
   const [queueTab, setQueueTab] = useState('active');
   const [workTab, setWorkTab] = useState('clinical');
@@ -136,6 +136,23 @@ export default function ConsultationView({ user, notify }) {
   }, []);
 
   useRealtimeSync(loadQueue);
+
+  useEffect(() => {
+    if (!pendingVisitId) return;
+    const found = [...queue, ...completedVisits].find((v) => v.id === pendingVisitId);
+    if (found) {
+      openConsultation(found);
+      onClearPendingVisit?.();
+    } else {
+      apiFetch('/api/encounters')
+        .then((encs) => {
+          const match = (encs || []).find((v) => v.id === pendingVisitId);
+          if (match) openConsultation(match);
+        })
+        .catch(() => {})
+        .finally(() => onClearPendingVisit?.());
+    }
+  }, [pendingVisitId, queue.length, completedVisits.length]);
 
   async function loadResults(encounterId) {
     try {
@@ -434,7 +451,11 @@ export default function ConsultationView({ user, notify }) {
     ].filter(Boolean);
     const primary = awaiting && canWrite
       ? { label: 'Review result', onClick: () => setReview({ kind, row: r, action: 'accept', note: '' }) }
-      : ready ? { label: 'View report', onClick: () => setViewReport({ kind: isLab ? 'Laboratory' : 'Radiology', ...r }) } : undefined;
+      : ready
+        ? { label: 'View report', onClick: () => setViewReport({ kind: isLab ? 'Laboratory' : 'Radiology', ...r }) }
+        : canWrite && r.status !== 'Repeat Requested' && r.status !== 'Rejected'
+          ? { label: `Remind ${isLab ? 'lab' : 'radiology'}`, onClick: () => doctorAction(kind, r, 'expedite', '') }
+          : { label: `Message ${dept.toLowerCase()}`, onClick: () => setThreadFor({ type: isLab ? 'lab' : 'radiology', id: r.id, title: `${name} · ${r.request_no}` }) };
     return (
       <div key={`${kind}${r.id}`} className="section" style={{ marginBottom: 12 }}>
         <div className="toolbar" style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
@@ -587,11 +608,13 @@ export default function ConsultationView({ user, notify }) {
               </div>
             )}
 
-            <div className="tabs">
-              <button className={`tab-btn ${workTab === 'clinical' ? 'active' : ''}`} onClick={() => setWorkTab('clinical')}>Clinical notes</button>
-              <button className={`tab-btn ${workTab === 'results' ? 'active' : ''}`} onClick={() => setWorkTab('results')}>Orders &amp; results ({readyCountVisit}/{results.lab.length + results.rad.length} ready)</button>
-              <button className={`tab-btn ${workTab === 'rx' ? 'active' : ''}`} onClick={() => setWorkTab('rx')}>Prescription ({visitRxs.length + (rxCart.length ? 1 : 0)})</button>
-              <button className={`tab-btn ${workTab === 'msgs' ? 'active' : ''}`} onClick={() => setWorkTab('msgs')}>Visit messages</button>
+            <div className="consult-tabs-bar">
+              <div className="tabs" style={{ marginBottom: 0 }}>
+                <button className={`tab-btn ${workTab === 'clinical' ? 'active' : ''}`} onClick={() => setWorkTab('clinical')}>1. Clinical notes</button>
+                <button className={`tab-btn ${workTab === 'results' ? 'active' : ''}`} onClick={() => setWorkTab('results')}>2. Orders &amp; results ({readyCountVisit}/{results.lab.length + results.rad.length} ready)</button>
+                <button className={`tab-btn ${workTab === 'rx' ? 'active' : ''}`} onClick={() => setWorkTab('rx')}>3. Prescription ({visitRxs.length + (rxCart.length ? 1 : 0)})</button>
+                <button className={`tab-btn ${workTab === 'msgs' ? 'active' : ''}`} onClick={() => setWorkTab('msgs')}>4. Visit messages</button>
+              </div>
             </div>
 
             {workTab === 'clinical' && (
