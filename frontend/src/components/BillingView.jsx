@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useConfirm } from '../confirm.jsx';
+import ActionMenu from '../ActionMenu.jsx';
 import ClaimsView from './ClaimsView.jsx';
 import { apiFetch, hasPerm } from '../api.js';
 import { escHtml, printDocument } from '../printDoc.js';
@@ -123,6 +124,30 @@ export default function BillingView({ user, currency, clinicName, notify }) {
     try {
       await apiFetch(`/api/invoices/${inv.id}`, { method: 'PATCH', body: JSON.stringify({ action: 'authorize', reason }) });
       notify('Service authorised');
+      loadAll();
+    } catch (err) {
+      notify(err.message);
+    }
+  }
+
+  async function cancelInvoice(inv) {
+    const ok = await confirm({ title: `Cancel invoice ${inv.invoice_no}?`, message: 'Only unpaid invoices that are not tied to a lab, imaging or pharmacy order can be removed. This is recorded in the audit trail.', confirmLabel: 'Cancel invoice', tone: 'danger' });
+    if (!ok) return;
+    try {
+      await apiFetch(`/api/invoices/${inv.id}`, { method: 'DELETE' });
+      notify('Invoice cancelled');
+      loadAll();
+    } catch (err) {
+      notify(err.message);
+    }
+  }
+
+  async function deleteService(s) {
+    const ok = await confirm({ title: `Delete ${s.name}?`, message: 'Only services that were never used on an invoice or order can be deleted.', confirmLabel: 'Delete service', tone: 'danger' });
+    if (!ok) return;
+    try {
+      await apiFetch(`/api/services/${s.id}`, { method: 'DELETE' });
+      notify('Service deleted');
       loadAll();
     } catch (err) {
       notify(err.message);
@@ -326,33 +351,18 @@ export default function BillingView({ user, currency, clinicName, notify }) {
                       </span>
                     </td>
                     <td>
-                      <div className="toolbar">
-                        <button className="btn btn-secondary btn-sm" onClick={() => openStatement(inv.patient_id)}>Statement</button>
-                        {inv.balance > 0 && !inv.service_authorized && hasPerm(user, 'billing.collect_payment') && (
-                          <button className="btn btn-secondary btn-sm" onClick={() => authorizeService(inv)}>Authorise</button>
-                        )}
-                        {inv.service_authorized ? <span className="badge badge-info">Authorised</span> : null}
-                        {inv.balance > 0 && hasPerm(user, 'billing.collect_payment') && (
-                          <button
-                            className="btn btn-primary btn-sm"
-                            onClick={() => {
-                              setPayModal(inv);
-                              setPayAmount(String(inv.balance));
-                              setPayMethod('Cash');
-                            }}
-                          >
-                            Record Payment
-                          </button>
-                        )}
-                        {hasPerm(user, 'billing.request_adjustment') && (
-                          <button className="btn btn-secondary btn-sm" onClick={() => { setAdjModal(inv); setAdjForm({ request_type: 'Discount', amount: '', reason: '' }); }}>
-                            Request Adj.
-                          </button>
-                        )}
-                        <button className="btn btn-secondary btn-sm" onClick={() => openReceipt(inv.id)}>
-                          Receipt / Details
-                        </button>
-                      </div>
+                      <ActionMenu
+                        primary={inv.balance > 0 && hasPerm(user, 'billing.collect_payment') ? { label: 'Record payment', onClick: () => { setPayModal(inv); setPayAmount(String(inv.balance)); setPayMethod('Cash'); } } : { label: 'Receipt / details', onClick: () => openReceipt(inv.id) }}
+                        items={[
+                          { group: 'Documents', label: 'Receipt / details', onClick: () => openReceipt(inv.id) },
+                          { group: 'Documents', label: 'Patient statement', onClick: () => openStatement(inv.patient_id) },
+                          inv.balance > 0 && !inv.service_authorized && hasPerm(user, 'billing.collect_payment') && { group: 'Payment', label: 'Authorise service before payment', hint: 'Lets lab, imaging or pharmacy proceed', onClick: () => authorizeService(inv) },
+                          hasPerm(user, 'billing.request_adjustment') && { group: 'Adjustments', label: 'Request discount or refund', onClick: () => { setAdjModal(inv); setAdjForm({ request_type: 'Discount', amount: '', reason: '' }); } },
+                          hasPerm(user, 'billing.cancel_invoice') && Number(inv.paid_amount) <= 0 && { group: 'Danger zone', label: 'Cancel invoice (unpaid)', tone: 'danger', onClick: () => cancelInvoice(inv) },
+                        ]}
+                      />
+                      {inv.service_authorized ? <span className="badge badge-info" style={{ marginLeft: 6 }}>Authorised</span> : null}
+                      
                     </td>
                   </tr>
                 ))}
@@ -387,7 +397,7 @@ export default function BillingView({ user, currency, clinicName, notify }) {
           <div className="table-wrap">
             <table>
               <thead>
-                <tr><th>Code</th><th>Service</th><th>Category</th><th>Price ({currency})</th></tr>
+                <tr><th>Code</th><th>Service</th><th>Category</th><th>Price ({currency})</th><th></th></tr>
               </thead>
               <tbody>
                 {services.map((s) => (
@@ -396,6 +406,7 @@ export default function BillingView({ user, currency, clinicName, notify }) {
                     <td>{s.name}</td>
                     <td><span className="badge badge-info">{s.category}</span></td>
                     <td><strong>{Number(s.price).toLocaleString()}</strong></td>
+                    <td className="row-actions">{hasPerm(user, 'services.manage') && <ActionMenu items={[{ group: 'Danger zone', label: 'Delete (never used)', tone: 'danger', onClick: () => deleteService(s) }]} />}</td>
                   </tr>
                 ))}
               </tbody>

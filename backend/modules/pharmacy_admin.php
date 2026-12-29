@@ -30,6 +30,18 @@ function handle_pharmacy(PDO $pdo, string $method, ?string $sub, ?int $id, array
             bump_sync_rev($pdo);
             json_response(['ok' => true], 201);
         }
+        if ($method === 'DELETE' && $id !== null) {
+            $hasBatches = (int)$pdo->query("SELECT COUNT(*) FROM drug_batches WHERE drug_id = $id")->fetchColumn();
+            $hasTx = (int)$pdo->query("SELECT COUNT(*) FROM stock_transactions WHERE drug_id = $id")->fetchColumn();
+            $hasRx = (int)$pdo->query("SELECT COUNT(*) FROM prescription_items WHERE drug_id = $id")->fetchColumn();
+            if ($hasBatches > 0 || $hasTx > 0 || $hasRx > 0) {
+                json_response(['error' => 'Cannot delete drug: it already has stock batches, transactions, or prescriptions.'], 409);
+            }
+            $pdo->prepare('DELETE FROM drugs WHERE id = ?')->execute([$id]);
+            log_audit($pdo, $user, 'DRUG_DELETED', 'drugs', (string)$id, 'Deleted unused drug from catalogue');
+            bump_sync_rev($pdo);
+            json_response(['ok' => true]);
+        }
     }
 
     if ($sub === 'stock-in' && $method === 'POST') {
@@ -139,16 +151,42 @@ function handle_pharmacy(PDO $pdo, string $method, ?string $sub, ?int $id, array
             bump_sync_rev($pdo);
             json_response(['ok' => true], 201);
         }
+        if ($method === 'DELETE' && $id !== null) {
+            require_perm($user, 'pharmacy.stock');
+            $hasBatches = (int)$pdo->query("SELECT COUNT(*) FROM drug_batches WHERE supplier_id = $id")->fetchColumn();
+            if ($hasBatches > 0) {
+                json_response(['error' => 'Cannot delete supplier: it is linked to existing drug batches.'], 409);
+            }
+            $pdo->prepare('DELETE FROM suppliers WHERE id = ?')->execute([$id]);
+            log_audit($pdo, $user, 'SUPPLIER_DELETED', 'suppliers', (string)$id, 'Deleted unused supplier');
+            bump_sync_rev($pdo);
+            json_response(['ok' => true]);
+        }
     }
 
     if ($sub === 'prescriptions') {
         if ($method === 'GET') {
             require_perm($user, 'pharmacy.view');
-            $rows = $pdo->query("SELECT pr.*, e.visit_no, p.mrn, p.full_name AS patient_name, u.full_name AS doctor_name, ci.balance AS charge_balance, ci.invoice_no AS charge_invoice, ci.service_authorized AS charge_authorized, e.payment_category AS visit_category, e.visit_type AS visit_kind FROM prescriptions pr LEFT JOIN invoices ci ON ci.id = pr.invoice_id JOIN encounters e ON e.id = pr.encounter_id JOIN patients p ON p.id = pr.patient_id LEFT JOIN users u ON u.id = pr.doctor_id ORDER BY pr.id DESC LIMIT 120")->fetchAll();
+            $rows = $pdo->query("SELECT pr.*, e.visit_no, p.mrn, p.full_name AS patient_name, u.full_name AS doctor_name, ci.total_amount AS charge_total, ci.paid_amount AS charge_paid, ci.balance AS charge_balance, ci.invoice_no AS charge_invoice, ci.service_authorized AS charge_authorized, e.payment_category AS visit_category, e.visit_type AS visit_kind FROM prescriptions pr LEFT JOIN invoices ci ON ci.id = pr.invoice_id JOIN encounters e ON e.id = pr.encounter_id JOIN patients p ON p.id = pr.patient_id LEFT JOIN users u ON u.id = pr.doctor_id ORDER BY pr.id DESC LIMIT 120")->fetchAll();
             foreach ($rows as &$r) {
-                $r['items'] = $pdo->query("SELECT * FROM prescription_items WHERE prescription_id = {$r['id']}")->fetchAll();
+                $r['items'] = $pdo->query("SELECT pi.*, d.unit_price FROM prescription_items pi LEFT JOIN drugs d ON d.id = pi.drug_id WHERE pi.prescription_id = {$r['id']}")->fetchAll();
             }
             json_response($rows);
+        }
+
+        if ($method === 'DELETE' && $id !== null) {
+            require_perm($user, 'pharmacy.prescribe', 'pharmacy.stock');
+            $rx = $pdo->query("SELECT * FROM prescriptions WHERE id = $id")->fetch();
+            if (!$rx) json_response(['error' => 'Prescription not found.'], 404);
+            if ($rx['status'] !== 'Pending') {
+                json_response(['error' => "Cannot delete prescription in '{$rx['status']}' status."], 409);
+            }
+            cancel_unused_invoice($pdo, isset($rx['invoice_id']) ? (int)$rx['invoice_id'] : null, $user, "Deleted unused prescription {$rx['rx_no']}");
+            $pdo->prepare('DELETE FROM prescription_items WHERE prescription_id = ?')->execute([$id]);
+            $pdo->prepare('DELETE FROM prescriptions WHERE id = ?')->execute([$id]);
+            log_audit($pdo, $user, 'PRESCRIPTION_DELETED', 'prescriptions', $rx['rx_no'], 'Deleted unused pending prescription');
+            bump_sync_rev($pdo);
+            json_response(['ok' => true]);
         }
 
         $body = read_json_body();
@@ -163,18 +201,41 @@ function handle_pharmacy(PDO $pdo, string $method, ?string $sub, ?int $id, array
             $enc = $pdo->query("SELECT * FROM encounters WHERE id = $encounterId")->fetch();
             if (!$enc) json_response(['error' => 'Visit not found.'], 404);
 
-            $rxNo = next_ref($pdo, 'RX', 'prescriptions');
-            $pdo->prepare('INSERT INTO prescriptions (rx_no, encounter_id, patient_id, doctor_id, notes) VALUES (?, ?, ?, ?, ?)')->execute([
-                $rxNo, $encounterId, $enc['patient_id'], $user['uid'], trim((string)($body['notes'] ?? '')),
-            ]);
-            $rxId = (int)$pdo->lastInsertId();
+            // Group all medicines for this visit into a single Pending prescription & single combined invoice
+            $existingRx = null;
+            if (empty($body['force_new'])) {
+                $stmtEx = $pdo->prepare("SELECT pr.*, ci.paid_amount FROM prescriptions pr LEFT JOIN invoices ci ON ci.id = pr.invoice_id WHERE pr.encounter_id = ? AND pr.status = 'Pending' ORDER BY pr.id DESC LIMIT 1");
+                $stmtEx->execute([$encounterId]);
+                $cand = $stmtEx->fetch();
+                if ($cand) {
+                    $existingRx = $cand;
+                }
+            }
+
+            if ($existingRx) {
+                $rxId = (int)$existingRx['id'];
+                $rxNo = (string)$existingRx['rx_no'];
+                if (!empty($body['notes'])) {
+                    $mergedNotes = trim(($existingRx['notes'] ? $existingRx['notes'] . '; ' : '') . trim((string)$body['notes']));
+                    $pdo->prepare('UPDATE prescriptions SET notes = ? WHERE id = ?')->execute([$mergedNotes, $rxId]);
+                }
+            } else {
+                $rxNo = next_ref($pdo, 'RX', 'prescriptions');
+                $pdo->prepare('INSERT INTO prescriptions (rx_no, encounter_id, patient_id, doctor_id, notes) VALUES (?, ?, ?, ?, ?)')->execute([
+                    $rxNo, $encounterId, $enc['patient_id'], $user['uid'], trim((string)($body['notes'] ?? '')),
+                ]);
+                $rxId = (int)$pdo->lastInsertId();
+            }
 
             $itStmt = $pdo->prepare('INSERT INTO prescription_items (prescription_id, drug_id, drug_name, dosage, route, frequency, duration_days, qty_prescribed, instructions) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+            $chargeItems = [];
             foreach ($items as $it) {
                 $drugId = (int)($it['drug_id'] ?? 0);
                 $drugName = trim((string)($it['drug_name'] ?? ''));
-                if ($drugId > 0 && $drugName === '') {
-                    $drugName = (string)$pdo->query("SELECT name FROM drugs WHERE id = $drugId")->fetchColumn();
+                $qty = max(1, (int)($it['qty_prescribed'] ?? 1));
+                $drug = $drugId > 0 ? $pdo->query("SELECT name, unit_price FROM drugs WHERE id = $drugId")->fetch() : false;
+                if ($drug && $drugName === '') {
+                    $drugName = $drug['name'];
                 }
                 $itStmt->execute([
                     $rxId,
@@ -184,21 +245,67 @@ function handle_pharmacy(PDO $pdo, string $method, ?string $sub, ?int $id, array
                     trim((string)($it['route'] ?? 'Oral')),
                     trim((string)($it['frequency'] ?? '')),
                     (int)($it['duration_days'] ?? 5),
-                    max(1, (int)($it['qty_prescribed'] ?? 1)),
+                    $qty,
                     trim((string)($it['instructions'] ?? '')),
                 ]);
+                if ($drug) {
+                    $chargeItems[] = ['service_id' => null, 'description' => $drug['name'], 'qty' => $qty, 'unit_price' => (float)$drug['unit_price']];
+                }
             }
-            $chargeItems = [];
-            foreach ($items as $it) {
-                $dId = (int)($it['drug_id'] ?? 0);
-                $drug = $dId > 0 ? $pdo->query("SELECT name, unit_price FROM drugs WHERE id = $dId")->fetch() : false;
-                if ($drug) $chargeItems[] = ['service_id' => null, 'description' => $drug['name'], 'qty' => max(1, (int)($it['qty_prescribed'] ?? 1)), 'unit_price' => (float)$drug['unit_price']];
+
+            if ($existingRx && !empty($existingRx['invoice_id']) && count($chargeItems) > 0) {
+                $invId = (int)$existingRx['invoice_id'];
+                $addSub = 0.0;
+                $invIt = $pdo->prepare('INSERT INTO invoice_items (invoice_id, service_id, description, qty, unit_price, line_total) VALUES (?, ?, ?, ?, ?, ?)');
+                foreach ($chargeItems as $ci) {
+                    $lt = $ci['qty'] * $ci['unit_price'];
+                    $addSub += $lt;
+                    $invIt->execute([$invId, null, $ci['description'], $ci['qty'], $ci['unit_price'], $lt]);
+                }
+                $invRow = $pdo->query("SELECT subtotal, discount, paid_amount FROM invoices WHERE id = $invId")->fetch();
+                $newSub = (float)$invRow['subtotal'] + $addSub;
+                $newTotal = max(0.0, $newSub - (float)$invRow['discount']);
+                $newBal = max(0.0, $newTotal - (float)$invRow['paid_amount']);
+                $newStatus = $newBal <= 0.01 ? 'Paid' : ((float)$invRow['paid_amount'] > 0.01 ? 'Partial' : 'Unpaid');
+                $pdo->prepare('UPDATE invoices SET subtotal = ?, total_amount = ?, balance = ?, status = ? WHERE id = ?')
+                    ->execute([$newSub, $newTotal, $newBal, $newStatus, $invId]);
+            } elseif (count($chargeItems) > 0) {
+                $invId = create_charge_invoice($pdo, $user, $enc, $chargeItems);
+                if ($invId) $pdo->prepare('UPDATE prescriptions SET invoice_id = ? WHERE id = ?')->execute([$invId, $rxId]);
             }
-            $invId = create_charge_invoice($pdo, $user, $enc, $chargeItems);
-            if ($invId) $pdo->prepare('UPDATE prescriptions SET invoice_id = ? WHERE id = ?')->execute([$invId, $rxId]);
-            log_audit($pdo, $user, 'PRESCRIPTION_CREATED', 'prescriptions', $rxNo, "Visit {$enc['visit_no']}");
+
+            log_audit($pdo, $user, $existingRx ? 'PRESCRIPTION_UPDATED' : 'PRESCRIPTION_CREATED', 'prescriptions', $rxNo, "Visit {$enc['visit_no']} (" . count($items) . ' item(s))');
             bump_sync_rev($pdo);
-            json_response(['rx_no' => $rxNo, 'id' => $rxId], 201);
+            json_response(['rx_no' => $rxNo, 'id' => $rxId], $existingRx ? 200 : 201);
+        }
+
+        if ($method === 'PATCH' && $id !== null && (($_GET['action'] ?? '') === 'remove_item')) {
+            require_perm($user, 'pharmacy.prescribe');
+            $b = read_json_body();
+            $itemId = (int)($b['item_id'] ?? 0);
+            $rx = $pdo->query("SELECT * FROM prescriptions WHERE id = $id")->fetch();
+            $it = $pdo->query("SELECT * FROM prescription_items WHERE id = $itemId AND prescription_id = $id")->fetch();
+            if (!$rx || !$it) json_response(['error' => 'Prescription item not found.'], 404);
+            if ($rx['status'] !== 'Pending') json_response(['error' => 'Only prescriptions that have not been dispensed can be changed.'], 409);
+            $count = (int)$pdo->query("SELECT COUNT(*) FROM prescription_items WHERE prescription_id = $id")->fetchColumn();
+            if ($count <= 1) json_response(['error' => 'This is the only medicine. Cancel the whole prescription instead.'], 409);
+            $pdo->prepare('DELETE FROM prescription_items WHERE id = ?')->execute([$itemId]);
+            if (!empty($rx['invoice_id'])) {
+                $invId = (int)$rx['invoice_id'];
+                $line = $pdo->query("SELECT id, line_total FROM invoice_items WHERE invoice_id = $invId AND description = " . $pdo->quote($it['drug_name']) . ' LIMIT 1')->fetch();
+                if ($line) {
+                    $pdo->prepare('DELETE FROM invoice_items WHERE id = ?')->execute([$line['id']]);
+                    $inv = $pdo->query("SELECT subtotal, discount, paid_amount FROM invoices WHERE id = $invId")->fetch();
+                    $sub = max(0.0, (float)$inv['subtotal'] - (float)$line['line_total']);
+                    $tot = max(0.0, $sub - (float)$inv['discount']);
+                    $bal = max(0.0, $tot - (float)$inv['paid_amount']);
+                    $st = $bal <= 0.01 ? 'Paid' : ((float)$inv['paid_amount'] > 0.01 ? 'Partial' : 'Unpaid');
+                    $pdo->prepare('UPDATE invoices SET subtotal = ?, total_amount = ?, balance = ?, status = ? WHERE id = ?')->execute([$sub, $tot, $bal, $st, $invId]);
+                }
+            }
+            log_audit($pdo, $user, 'PRESCRIPTION_ITEM_REMOVED', 'prescriptions', $rx['rx_no'], $it['drug_name']);
+            bump_sync_rev($pdo);
+            json_response(['ok' => true]);
         }
 
         if ($method === 'PATCH' && $id !== null) {
@@ -376,15 +483,41 @@ function handle_notifications(PDO $pdo, array $user): never
         if (!$last || time() - strtotime($last) > 36 * 3600) $alerts[] = ['type' => 'danger', 'category' => 'Backup Overdue', 'message' => $last ? "Last backup was $last." : 'No backup has been made yet.'];
     }
 
+    if (has_perm($user, 'alerts.emergency')) {
+        $em = $pdo->query("SELECT e.reason, e.expires_at, e.created_at, u.full_name FROM emergency_access_logs e JOIN users u ON u.id = e.user_id WHERE e.created_at >= datetime('now','localtime','-1 day') ORDER BY e.id DESC LIMIT 5")->fetchAll();
+        foreach ($em as $x) {
+            $live = (int)$x['expires_at'] > time();
+            $alerts[] = ['type' => $live ? 'danger' : 'warning', 'category' => 'Emergency Access', 'message' => "{$x['full_name']} " . ($live ? 'has emergency access right now' : 'used emergency access') . " ({$x['created_at']}): " . $x['reason']];
+        }
+    }
+
     $pending = approvals_pending_counts($pdo, $user);
     $total = array_sum($pending);
     if ($total > 0) $alerts[] = ['type' => 'warning', 'category' => 'Approvals', 'message' => "$total request(s) awaiting your approval."];
 
+    foreach (unread_message_alerts($pdo, $user) as $m) $alerts[] = $m;
     json_response($alerts);
 }
 
 function handle_admin_users(PDO $pdo, string $method, ?int $id, array $user): never
 {
+    if ($method === 'DELETE' && $id !== null) {
+        require_perm($user, 'users.delete_unused');
+        if ($id === (int)$user['uid']) json_response(['error' => 'You cannot delete your own account.'], 409);
+        $u = $pdo->query("SELECT id, username FROM users WHERE id = $id")->fetch();
+        if (!$u) json_response(['error' => 'User not found.'], 404);
+        $logins = (int)$pdo->query("SELECT COUNT(*) FROM login_history WHERE user_id = $id AND success = 1")->fetchColumn();
+        $audit = (int)$pdo->query("SELECT COUNT(*) FROM audit_logs WHERE user_id = $id AND action NOT IN ('USER_CREATED')")->fetchColumn();
+        if ($logins > 0 || $audit > 0) json_response(['error' => 'This account has been used and must be kept for the audit trail. Suspend it instead.'], 409);
+        foreach (['user_roles', 'user_permissions', 'user_sessions'] as $t) {
+            try { $pdo->prepare("DELETE FROM $t WHERE user_id = ?")->execute([$id]); } catch (Throwable $e) {}
+        }
+        $pdo->prepare('DELETE FROM users WHERE id = ?')->execute([$id]);
+        log_audit($pdo, $user, 'USER_DELETED_UNUSED', 'users', (string)$id, "{$u['username']} deleted (never used)");
+        bump_sync_rev($pdo);
+        json_response(['ok' => true]);
+    }
+
     if ($method === 'GET' && isset($_GET['doctors_only'])) {
         json_response($pdo->query("SELECT id, full_name, department FROM users WHERE role = 'doctor' AND is_active = 1 ORDER BY full_name ASC")->fetchAll());
     }

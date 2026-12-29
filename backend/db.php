@@ -19,7 +19,17 @@ function get_db(): PDO
     $pdo = new PDO('sqlite:' . $dbPath, null, null, [
         PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
         PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+        PDO::ATTR_TIMEOUT => 15,
     ]);
+    // Several staff and background checks use the database at once: wait for a busy lock instead of failing,
+    // and let readers and one writer work together (WAL).
+    $pdo->exec('PRAGMA busy_timeout = 15000');
+    try {
+        $pdo->exec('PRAGMA journal_mode = WAL');
+    } catch (Throwable $e) {
+        // fall back to the default journal on file systems that cannot do WAL
+    }
+    $pdo->exec('PRAGMA synchronous = NORMAL');
 
     // Check if this is an older v1 demo DB without the full HMIS encounters table
     if (!$isNew) {

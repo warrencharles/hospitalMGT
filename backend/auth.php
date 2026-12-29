@@ -13,6 +13,7 @@ function get_role_permissions(string $role): array
             'admin.health',
             'audit.view',
             'alerts.system',
+            'users.delete_unused',
         ],
         'hospital_admin' => [
             'dashboard.view',
@@ -40,6 +41,10 @@ function get_role_permissions(string $role): array
             'alerts.imaging',
             'admin.access_approve',
             'patients.approve_merge',
+            'visits.cancel',
+            'patients.delete_unused',
+            'billing.cancel_invoice',
+            'alerts.emergency',
         ],
         'receptionist' => [
             'dashboard.view',
@@ -51,6 +56,7 @@ function get_role_permissions(string $role): array
             'visits.update',
             'visits.all_departments',
             'patients.request_merge',
+            'visits.cancel',
         ],
         'cashier' => [
             'dashboard.view',
@@ -63,6 +69,7 @@ function get_role_permissions(string $role): array
             'billing.request_adjustment',
             'billing.personal_report',
             'billing.claims',
+            'billing.cancel_invoice',
         ],
         'nurse' => [
             'dashboard.view',
@@ -157,6 +164,7 @@ function get_role_permissions(string $role): array
             'audit.view',
             'audit.findings',
             'admin.backup_status',
+            'alerts.emergency',
         ],
     ];
 
@@ -227,9 +235,10 @@ function resolve_user_access(PDO $pdo, int $userId, string $fallbackRole): array
     }
 
     // Check active emergency clinical access
-    $emStmt = $pdo->prepare('SELECT COUNT(*) FROM emergency_access_logs WHERE user_id = ? AND expires_at > ?');
+    $emStmt = $pdo->prepare('SELECT MAX(expires_at) FROM emergency_access_logs WHERE user_id = ? AND expires_at > ?');
     $emStmt->execute([$userId, time()]);
-    $hasEmergency = (int)$emStmt->fetchColumn() > 0;
+    $emergencyExpires = (int)$emStmt->fetchColumn();
+    $hasEmergency = $emergencyExpires > 0;
     if ($hasEmergency) {
         $perms['patients.clinical_history'] = true;
         $perms['visits.all_departments'] = true;
@@ -240,6 +249,7 @@ function resolve_user_access(PDO $pdo, int $userId, string $fallbackRole): array
         'roles' => array_values(array_unique($roles)),
         'permissions' => array_keys($perms),
         'emergency_active' => $hasEmergency,
+        'emergency_expires' => $emergencyExpires,
     ];
 }
 
@@ -334,8 +344,10 @@ function verify_token(PDO $pdo, ?string $header): ?array
         }
         $timeoutMin = (int)($pdo->query("SELECT v FROM system_settings WHERE k = 'session_timeout_minutes'")->fetchColumn() ?: 60);
         $ttl = max(300, $timeoutMin * 60);
-        $pdo->prepare('UPDATE user_sessions SET last_activity = ?, expires_at = ? WHERE session_id = ?')
-            ->execute([$now, $now + $ttl, $sid]);
+        if ($now - (int)$sess['last_activity'] >= 20) {
+            $pdo->prepare('UPDATE user_sessions SET last_activity = ?, expires_at = ? WHERE session_id = ?')
+                ->execute([$now, $now + $ttl, $sid]);
+        }
     }
 
     $access = resolve_user_access($pdo, $uid, (string)$uRow['role']);
@@ -344,6 +356,7 @@ function verify_token(PDO $pdo, ?string $header): ?array
     $payload['department'] = $uRow['department'];
     $payload['permissions'] = $access['permissions'];
     $payload['emergency_active'] = $access['emergency_active'];
+    $payload['emergency_expires'] = $access['emergency_expires'];
     return $payload;
 }
 

@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import { apiFetch, hasPerm } from '../api.js';
+import { useConfirm } from '../confirm.jsx';
 
 export default function SecurityView({ currentUser, notify }) {
+  const confirm = useConfirm();
   const canEdit = hasPerm(currentUser, 'admin.security');
   const [tab, setTab] = useState(canEdit ? 'policy' : 'logins');
   const [policy, setPolicy] = useState({});
@@ -30,6 +32,18 @@ export default function SecurityView({ currentUser, notify }) {
     try {
       await apiFetch('/api/system/policy', { method: 'PUT', body: JSON.stringify(policy) });
       notify('Security policy saved');
+      load();
+    } catch (err) {
+      notify(err.message);
+    }
+  }
+
+  async function endSession(s) {
+    const ok = await confirm({ title: `Sign ${s.full_name} out of this session?`, message: `Started ${s.created_at}${s.ip_address ? ` from ${s.ip_address}` : ''}. They will need to sign in again on that computer.`, confirmLabel: 'End session', tone: 'danger' });
+    if (!ok) return;
+    try {
+      await apiFetch(`/api/sessions/${s.session_id}`, { method: 'DELETE' });
+      notify('Session ended');
       load();
     } catch (err) {
       notify(err.message);
@@ -106,7 +120,7 @@ export default function SecurityView({ currentUser, notify }) {
           <div className="card-header"><h3>Sessions</h3></div>
           <div className="table-wrap">
             <table>
-              <thead><tr><th>User</th><th>Role</th><th>IP Address</th><th>Signed In</th><th>Status</th></tr></thead>
+              <thead><tr><th>User</th><th>Role</th><th>IP Address</th><th>Signed In</th><th>Status</th><th></th></tr></thead>
               <tbody>
                 {sessions.map((s) => {
                   const expired = s.revoked === 1 || Math.floor(Date.now() / 1000) > s.expires_at;
@@ -117,6 +131,7 @@ export default function SecurityView({ currentUser, notify }) {
                       <td>{s.ip_address || '-'}</td>
                       <td>{s.created_at}</td>
                       <td><span className={`badge ${expired ? 'badge-muted' : 'badge-success'}`}>{s.revoked ? 'Signed out' : expired ? 'Expired' : 'Active'}</span></td>
+                      <td className="row-actions">{canEdit && !expired && <button className="btn btn-secondary btn-sm" onClick={() => endSession(s)}>End session</button>}</td>
                     </tr>
                   );
                 })}

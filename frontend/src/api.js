@@ -41,7 +41,7 @@ export function notifyDataChanged() {
 }
 
 export async function apiFetch(path, options = {}) {
-  const token = getToken();
+  const token = path.startsWith('/api/login') ? '' : getToken();
   const headers = {
     'Content-Type': 'application/json',
     ...(options.headers || {}),
@@ -57,8 +57,11 @@ export async function apiFetch(path, options = {}) {
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    if (res.status === 401) {
+    // Only end the session if the rejected request used the token that is still stored.
+    // A slow request sent with an older token must never wipe a newer sign-in.
+    if (res.status === 401 && token && token === getToken() && !path.startsWith('/api/login')) {
       clearAuth();
+      window.dispatchEvent(new CustomEvent('hms:session-ended'));
     }
     throw new Error(data.error || `Request failed (${res.status})`);
   }

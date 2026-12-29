@@ -4,6 +4,8 @@ import { useConfirm } from '../confirm.jsx';
 import { apiFetch, hasPerm } from '../api.js';
 import { useRealtimeSync } from '../useRealtimeSync.js';
 import Modal from '../Modal.jsx';
+import ActionMenu from '../ActionMenu.jsx';
+import Thread from '../Thread.jsx';
 
 export default function PharmacyView({ user, currency, notify }) {
   const confirm = useConfirm();
@@ -15,6 +17,7 @@ export default function PharmacyView({ user, currency, notify }) {
   const [adjModal, setAdjModal] = useState(false);
   const [adjForm, setAdjForm] = useState({ batch_id: '', qty_delta: '', reason: '' });
   const [subModal, setSubModal] = useState(null);
+  const [threadFor, setThreadFor] = useState(null);
   const [dispenseModal, setDispenseModal] = useState(null);
   const [dispForm, setDispForm] = useState({ status: 'Fully dispensed', qty_override: '', pharmacist_remarks: '' });
   const [stockModal, setStockModal] = useState(false);
@@ -159,7 +162,7 @@ export default function PharmacyView({ user, currency, notify }) {
           <div className="table-wrap">
             <table>
               <thead>
-                <tr><th>Rx #</th><th>Patient (MRN / Visit)</th><th>Medications</th><th>Status</th><th>Action</th></tr>
+                <tr><th>Rx #</th><th>Patient</th><th>Medicines and total</th><th>Status</th><th></th></tr>
               </thead>
               <tbody>
                 {prescriptions.length === 0 ? (
@@ -171,27 +174,37 @@ export default function PharmacyView({ user, currency, notify }) {
                       <td><strong>{rx.patient_name}</strong><div style={{ fontSize: 11, color: 'var(--muted)' }}>{rx.mrn} · {rx.visit_no}</div></td>
                       <td>
                         {(rx.items || []).map((it) => (
-                          <div key={it.id} style={{ fontSize: 12 }}>
-                            {it.drug_name} — {it.dosage} {it.route || ''} {it.frequency} ({it.qty_dispensed}/{it.qty_prescribed})
-                            {it.sub_status === 'Pending' && <span className="badge badge-warning" style={{ marginLeft: 6 }}>Substitution pending</span>}
-                            {it.sub_status === 'Approved' && <span className="badge badge-info" style={{ marginLeft: 6 }} title={`Originally ${it.original_drug_name}`}>Substituted</span>}
-                            {it.sub_status === 'Rejected' && <span className="badge badge-danger" style={{ marginLeft: 6 }}>Substitution declined</span>}
-                            {hasPerm(user, 'pharmacy.dispense') && rx.status !== 'Fully dispensed' && rx.status !== 'Dispensed' && it.sub_status !== 'Pending' && (
-                              <button type="button" className="link-btn" onClick={() => setSubModal({ item: it, drug_id: '', reason: '' })}>Substitute</button>
-                            )}
+                          <div key={it.id} style={{ fontSize: 12.5, display: 'flex', justifyContent: 'space-between', gap: 16, padding: '2px 0' }}>
+                            <span>
+                              <strong>{it.drug_name}</strong> · {it.dosage} {it.route || ''} {it.frequency} ({it.qty_dispensed || 0}/{it.qty_prescribed})
+                              {it.sub_status === 'Pending' && <span className="badge badge-warning" style={{ marginLeft: 6 }}>Substitution pending</span>}
+                              {it.sub_status === 'Approved' && <span className="badge badge-info" style={{ marginLeft: 6 }} title={`Originally ${it.original_drug_name}`}>Substituted</span>}
+                              {it.sub_status === 'Rejected' && <span className="badge badge-danger" style={{ marginLeft: 6 }}>Substitution declined</span>}
+                            </span>
+                            <span className="muted">{(Number(it.unit_price || 0) * it.qty_prescribed).toLocaleString()}</span>
                           </div>
                         ))}
-                        {rx.pharmacist_remarks && <div style={{ fontSize: 11, color: 'var(--muted)' }}>Note: {rx.pharmacist_remarks}</div>}
+                        <div className="total-row" style={{ marginTop: 6, padding: '6px 10px', fontSize: 13 }}>
+                          <span>Total due{Number(rx.charge_balance) > 0.01 ? <span className="badge badge-warning" style={{ marginLeft: 8 }}>Unpaid {Number(rx.charge_balance).toLocaleString()}</span> : rx.charge_total ? <span className="badge badge-success" style={{ marginLeft: 8 }}>Paid</span> : null}</span>
+                          <span>{Number(rx.charge_total || 0).toLocaleString()}</span>
+                        </div>
+                        {rx.pharmacist_remarks && <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 4 }}>Note: {rx.pharmacist_remarks}</div>}
                       </td>
                       <td>
                         <span className={`badge ${rx.status === 'Fully dispensed' || rx.status === 'Dispensed' ? 'badge-success' : rx.status === 'Not dispensed' ? 'badge-danger' : 'badge-warning'}`}>
                           {rx.status}
                         </span>
                       </td>
-                      <td>
-                        {rx.status !== 'Dispensed' && rx.status !== 'Fully dispensed' && hasPerm(user, 'pharmacy.dispense') && (
-                          <button className="btn btn-primary btn-sm" onClick={() => openDispense(rx)}>Dispense</button>
-                        )}
+                      <td className="row-actions">
+                        <ActionMenu
+                          primary={rx.status !== 'Dispensed' && rx.status !== 'Fully dispensed' && hasPerm(user, 'pharmacy.dispense') ? (awaitingPayment(rx) ? { label: 'Awaiting payment', disabled: true } : { label: 'Dispense', onClick: () => openDispense(rx) }) : undefined}
+                          items={[
+                            ...(hasPerm(user, 'pharmacy.dispense') && rx.status !== 'Fully dispensed' && rx.status !== 'Dispensed'
+                              ? (rx.items || []).filter((it) => it.sub_status !== 'Pending').map((it) => ({ group: 'Substitute a medicine', label: it.drug_name, onClick: () => setSubModal({ item: it, drug_id: '', reason: '' }) }))
+                              : []),
+                            { group: 'Team', label: 'Message the doctor', onClick: () => setThreadFor(rx) },
+                          ]}
+                        />
                       </td>
                     </tr>
                   ))
@@ -302,6 +315,10 @@ export default function PharmacyView({ user, currency, notify }) {
             </form>
       </Modal>
 
+      <Modal isOpen={Boolean(threadFor)} onClose={() => setThreadFor(null)} title={threadFor ? `Messages · ${threadFor.rx_no}` : ''} maxWidth={560}>
+        {threadFor && <Thread type="prescription" id={threadFor.id} user={user} notify={notify} placeholder="e.g. Is amoxicillin OK for this patient?" />}
+      </Modal>
+
       <Modal isOpen={Boolean(subModal)} onClose={() => setSubModal(null)} title="Request Substitution" maxWidth={460}>
         {subModal && (
           <>
@@ -337,6 +354,17 @@ export default function PharmacyView({ user, currency, notify }) {
             <p style={{ fontSize: 13, marginTop: 0 }}>
               Patient: <strong>{dispenseModal.patient_name}</strong> ({dispenseModal.mrn}) · Visit: {dispenseModal.visit_no}
             </p>
+            <div className="table-wrap" style={{ marginBottom: 10 }}>
+              <table>
+                <thead><tr><th>Medicine</th><th>Dose</th><th>Qty</th><th>Amount</th></tr></thead>
+                <tbody>
+                  {(dispenseModal.items || []).map((it) => (
+                    <tr key={it.id}><td><strong>{it.drug_name}</strong></td><td>{it.dosage} {it.frequency}</td><td>{it.qty_prescribed}</td><td>{(Number(it.unit_price || 0) * it.qty_prescribed).toLocaleString()}</td></tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="total-row" style={{ marginBottom: 12 }}><span>Total due</span><span>{Number(dispenseModal.charge_total || 0).toLocaleString()}</span></div>
             <form onSubmit={submitDispense}>
               <div className="form-grid">
                 <div className="form-field">

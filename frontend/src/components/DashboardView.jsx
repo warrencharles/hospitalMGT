@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { apiFetch, hasPerm } from '../api.js';
+import DepartmentSummary from './DepartmentSummary.jsx';
 import { useRealtimeSync } from '../useRealtimeSync.js';
 
 const STATUS_BADGE = {
@@ -74,8 +75,11 @@ export default function DashboardView({ user, currency, notify, goTo }) {
   const showQueue = hasPerm(user, 'visits.create', 'nursing.view', 'consultation.view', 'audit.view');
   const showAudit = hasPerm(user, 'audit.view');
 
+  const deptStaff = hasPerm(user, 'lab.process', 'radiology.process', 'pharmacy.dispense');
+
   return (
     <>
+      {deptStaff && <DepartmentSummary user={user} goTo={goTo} />}
       <div className={`stats-grid ${visibleStatCount <= 2 ? 'stats-grid-few' : ''}`}>
         {stats.total_patients !== null && (
           <button type="button" className="stat-card stat-card-link" onClick={() => nav('registration')}>

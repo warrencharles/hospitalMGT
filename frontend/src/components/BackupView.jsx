@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import Portal from '../Portal.jsx';
 import { apiFetch, getToken, hasPerm } from '../api.js';
 
 const fmtSize = (b) => `${(b / 1024 ** 2).toFixed(1)} MB`;
@@ -121,7 +122,7 @@ export default function BackupView({ currentUser, notify }) {
       </div>
 
       {restore && (
-        <div className="modal-backdrop">
+        <Portal><div className="modal-backdrop">
           <div className="modal" style={{ maxWidth: 460 }}>
             <h3 style={{ marginTop: 0 }}>Restore Backup</h3>
             <p className="hint">Restoring replaces all current data with <strong>{restore.name}</strong>. A safety copy of today&apos;s data is made first. The restore is applied when the server restarts. Hospital management must approve.</p>
@@ -135,7 +136,7 @@ export default function BackupView({ currentUser, notify }) {
               </div>
             </form>
           </div>
-        </div>
+        </div></Portal>
       )}
     </>
   );

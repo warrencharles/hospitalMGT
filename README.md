@@ -74,3 +74,36 @@ You can also view the active LAN URLs anytime inside the app under **Network & S
 - **Registration stepper bug fixed:** clicking Next on the Insurance step no longer saves the patient early.
 - **Visit approval:** only a cashier or the Hospital Administrator can approve a visit; the API ignores any approval status sent when a visit is created; new visits take the patient's payment category by default.
 - The whole journey (register, visit, invoice, payment, triage, consultation, lab, imaging, prescription, dispensing) was also driven through the real screens in a browser.
+
+## What is new in v2.0
+- **Sessions:** a slow request from an old sign-in can no longer end a new one (the "session expired right after login" problem on a second computer). One shared background check replaces many, and a network blip no longer signs anyone out.
+- **Doctor workspace:** opens as a slide-over panel with four tabs (Clinical notes, Orders & results, Prescription, Visit messages). Each lab and imaging order shows its stage and lets the doctor accept, accept and close the visit, request a repeat, remind the department, add the finding to the plan, prescribe, order a follow-up, message the department or cancel an order that has not started.
+- **Results to Review** tab in the doctor's queue so nothing waits unseen.
+- **Prescription list:** add several medicines, send once. They stay one prescription with one total, even if the doctor adds more after payment. Medicines can be removed before dispensing.
+- **Lab and radiology:** work forms open in a slide-over panel, show the doctor's feedback, have a message thread, and statuses read plainly (Sent to doctor, Reviewed by doctor, Doctor asked for a repeat). Only a doctor can accept a result or send it back; an amended result goes back to the doctor for review.
+- **Messages** between departments on lab orders, imaging orders, prescriptions and visits.
+- **Delete unused data (audited):** unused patients (Hospital Admin), untouched visits (Reception, Hospital Admin), unpaid unlinked invoices (Cashier, Hospital Admin), unused services (Hospital Admin), never-used accounts (System Admin), uncollected lab/imaging orders and unpaid prescriptions (ordering doctor).
+- **Grouped actions:** each row has one main button plus an Actions menu sorted into groups; dangerous actions sit last under "Danger zone".
+- Dialogs always open above the navbar and scroll when tall.
+
+Keep your existing `backend/data` folder when you copy this version over yours; the database updates itself on first start.
+
+## What is new in v2.1
+- **Database no longer locks up:** the system now waits for a busy moment instead of failing ("database is locked" was showing in Technical Errors and could break sign-in). Many background checks were also reduced.
+- **Messages alert the right people:** replies on lab orders, imaging orders, prescriptions and visits appear in the Alerts list, and tapping an alert opens the right screen.
+- **My Account:** shows where you are signed in, with a button to sign out other computers. Administrators can end any session under Security.
+- **Department dashboards:** lab, radiology and pharmacy staff see their work counts and the next items to pick up.
+- **Screen fixes found in a full visual review of every screen for every role:** correct radiology and nursing icons, centred confirmation dialogs, labelled prescription fields, a medicine list and total in the dispense window, plain wording for unverified results, tidier action buttons, a shorter admin menu, Escape closes pop-ups, and a cleaner phone layout.
+
+## What is new in v2.2
+- Billing rows no longer carry a hidden duplicate set of buttons; all actions are in the main button and the grouped Actions menu.
+- The Alerts panel closes when you click elsewhere or press Escape.
+- Re-tested end to end: full patient journey through the real screens for every role, with a visual walkthrough.
+
+## What is new in v3.0
+- **Phone layout redesigned:** compact top bar (menu, title, SOS, alerts), a bottom tab bar for the main screens with a More button, tables shown as cards, scrolling tabs, full-screen side panels with pinned buttons, bottom-sheet pop-ups, 16-pixel inputs and larger touch targets.
+- **Emergency access now does real work:**
+  - A red bar shows the minutes left, with an End now button.
+  - Nurses and doctors get a panel of unpaid patients with Treat now: the visit becomes an Emergency visit and lab, imaging and pharmacy can proceed; the charges stay open for the cashier.
+  - Lab, radiology and pharmacy staff can use it to read a patient's full clinical history.
+  - The reason is saved in the audit trail and shown as an alert to the Hospital Administrator and the Auditor.

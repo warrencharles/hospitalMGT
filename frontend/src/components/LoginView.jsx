@@ -44,8 +44,8 @@ export default function LoginView({ onLogin }) {
         <div className="brand-row">
           <div className="brand-mark">JP</div>
           <div>
-            <h2 style={{ margin: 0, fontSize: 18 }}>JUPITER POLYCLINIC</h2>
-            <small style={{ color: 'var(--muted)' }}>
+            <h2 style={{ margin: 0, fontSize: 15.5, lineHeight: 1.2 }}>JUPITER POLYCLINIC</h2>
+            <small style={{ color: 'var(--muted)', fontSize: 11.5 }}>
               Hospital Information Management System
             </small>
           </div>
@@ -54,7 +54,7 @@ export default function LoginView({ onLogin }) {
         {error && <div className="alert-error">{error}</div>}
 
         <form onSubmit={handleSubmit}>
-          <div className="form-field" style={{ marginBottom: 12 }}>
+          <div className="form-field" style={{ marginBottom: 10 }}>
             <label htmlFor="login-username">Username</label>
             <input
               id="login-username"
@@ -65,7 +65,7 @@ export default function LoginView({ onLogin }) {
               required
             />
           </div>
-          <div className="form-field" style={{ marginBottom: 16 }}>
+          <div className="form-field" style={{ marginBottom: 12 }}>
             <label htmlFor="login-password">Password</label>
             <input
               id="login-password"

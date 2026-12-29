@@ -4,7 +4,21 @@ declare(strict_types=1);
 function ensure_workflow_tables(PDO $pdo): void
 {
     add_column_if_missing($pdo, 'lab_requests', 'invoice_id', 'INTEGER DEFAULT NULL');
+    add_column_if_missing($pdo, 'lab_requests', 'doctor_review_status', "TEXT DEFAULT ''");
+    add_column_if_missing($pdo, 'lab_requests', 'doctor_review_notes', "TEXT DEFAULT ''");
+    add_column_if_missing($pdo, 'lab_requests', 'doctor_reviewed_by', 'INTEGER DEFAULT NULL');
+    add_column_if_missing($pdo, 'lab_requests', 'doctor_reviewed_at', 'TEXT DEFAULT NULL');
+    add_column_if_missing($pdo, 'lab_requests', 'is_urgent_ping', 'INTEGER NOT NULL DEFAULT 0');
+    add_column_if_missing($pdo, 'lab_requests', 'reminder_note', "TEXT DEFAULT ''");
+    add_column_if_missing($pdo, 'lab_requests', 'reminded_at', 'TEXT DEFAULT NULL');
     add_column_if_missing($pdo, 'imaging_requests', 'invoice_id', 'INTEGER DEFAULT NULL');
+    add_column_if_missing($pdo, 'imaging_requests', 'doctor_review_status', "TEXT DEFAULT ''");
+    add_column_if_missing($pdo, 'imaging_requests', 'doctor_review_notes', "TEXT DEFAULT ''");
+    add_column_if_missing($pdo, 'imaging_requests', 'doctor_reviewed_by', 'INTEGER DEFAULT NULL');
+    add_column_if_missing($pdo, 'imaging_requests', 'doctor_reviewed_at', 'TEXT DEFAULT NULL');
+    add_column_if_missing($pdo, 'imaging_requests', 'is_urgent_ping', 'INTEGER NOT NULL DEFAULT 0');
+    add_column_if_missing($pdo, 'imaging_requests', 'reminder_note', "TEXT DEFAULT ''");
+    add_column_if_missing($pdo, 'imaging_requests', 'reminded_at', 'TEXT DEFAULT NULL');
     add_column_if_missing($pdo, 'prescriptions', 'invoice_id', 'INTEGER DEFAULT NULL');
     add_column_if_missing($pdo, 'invoices', 'service_authorized', 'INTEGER NOT NULL DEFAULT 0');
     add_column_if_missing($pdo, 'invoices', 'authorized_by', 'INTEGER DEFAULT NULL');
@@ -16,6 +30,22 @@ function ensure_workflow_tables(PDO $pdo): void
     add_column_if_missing($pdo, 'prescription_items', 'sub_reason', "TEXT DEFAULT ''");
     add_column_if_missing($pdo, 'prescription_items', 'sub_requested_by', 'INTEGER DEFAULT NULL');
     $pdo->exec("
+        CREATE TABLE IF NOT EXISTS order_comments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ref_type TEXT NOT NULL,
+            ref_id INTEGER NOT NULL,
+            author_id INTEGER NOT NULL,
+            body TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_order_comments_ref ON order_comments (ref_type, ref_id);
+        CREATE TABLE IF NOT EXISTS thread_reads (
+            user_id INTEGER NOT NULL,
+            ref_type TEXT NOT NULL,
+            ref_id INTEGER NOT NULL,
+            last_id INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (user_id, ref_type, ref_id)
+        );
         CREATE TABLE IF NOT EXISTS patient_merge_requests (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             primary_id INTEGER NOT NULL,
@@ -60,6 +90,20 @@ function service_charge(PDO $pdo, int $serviceId, string $fallbackName): array
 {
     $row = $serviceId > 0 ? $pdo->query("SELECT name, price FROM services WHERE id = $serviceId")->fetch() : false;
     return ['service_id' => $serviceId ?: null, 'description' => $row ? $row['name'] : $fallbackName, 'qty' => 1, 'unit_price' => $row ? (float)$row['price'] : 0.0];
+}
+
+/** Deletes an unpaid invoice with zero payments when its underlying unused order is cancelled. */
+function cancel_unused_invoice(PDO $pdo, ?int $invoiceId, array $user, string $reason): void
+{
+    if (!$invoiceId) return;
+    $inv = $pdo->query("SELECT id, invoice_no, paid_amount, status FROM invoices WHERE id = $invoiceId")->fetch();
+    if (!$inv) return;
+    if ((float)$inv['paid_amount'] > 0.01) {
+        json_response(['error' => "Cannot delete: invoice {$inv['invoice_no']} already has recorded payments."], 409);
+    }
+    $pdo->prepare('DELETE FROM invoice_items WHERE invoice_id = ?')->execute([$invoiceId]);
+    $pdo->prepare('DELETE FROM invoices WHERE id = ?')->execute([$invoiceId]);
+    log_audit($pdo, $user, 'INVOICE_CANCELLED', 'invoices', (string)$invoiceId, "{$inv['invoice_no']}: $reason");
 }
 
 /** Stops a service being delivered before it is paid, unless the visit is exempt or an authorisation was recorded. */
@@ -365,4 +409,124 @@ function handle_claims(PDO $pdo, string $method, ?int $id, array $user): never
         json_response(['ok' => true]);
     }
     json_response(['error' => 'Method not allowed.'], 405);
+}
+
+
+function handle_comments(PDO $pdo, string $method, array $user): never
+{
+    if (!has_perm($user, 'consultation.view') && !has_perm($user, 'lab.view') && !has_perm($user, 'radiology.view')
+        && !has_perm($user, 'pharmacy.view') && !has_perm($user, 'nursing.view') && !has_perm($user, 'visits.view')) {
+        json_response(['error' => 'Access denied: insufficient role permissions.'], 403);
+    }
+    $types = ['lab', 'radiology', 'prescription', 'visit'];
+    if ($method === 'GET') {
+        $type = (string)($_GET['type'] ?? '');
+        if (!in_array($type, $types, true)) json_response(['error' => 'Invalid thread type.'], 400);
+        if (isset($_GET['counts'])) {
+            $rows = $pdo->prepare('SELECT ref_id, COUNT(*) AS n FROM order_comments WHERE ref_type = ? GROUP BY ref_id');
+            $rows->execute([$type]);
+            $out = [];
+            foreach ($rows->fetchAll() as $r) $out[(string)$r['ref_id']] = (int)$r['n'];
+            json_response($out);
+        }
+        $id = (int)($_GET['id'] ?? 0);
+        $stmt = $pdo->prepare('SELECT c.id, c.body, c.created_at, c.author_id, u.full_name AS author_name, u.role AS author_role FROM order_comments c JOIN users u ON u.id = c.author_id WHERE c.ref_type = ? AND c.ref_id = ? ORDER BY c.id ASC');
+        $stmt->execute([$type, $id]);
+        $rows = $stmt->fetchAll();
+        if ($rows) {
+            $pdo->prepare('INSERT INTO thread_reads (user_id, ref_type, ref_id, last_id) VALUES (?, ?, ?, ?) ON CONFLICT(user_id, ref_type, ref_id) DO UPDATE SET last_id = excluded.last_id')
+                ->execute([$user['uid'], $type, $id, (int)end($rows)['id']]);
+        }
+        json_response($rows);
+    }
+    if ($method === 'POST') {
+        $b = read_json_body();
+        $type = (string)($b['type'] ?? '');
+        $id = (int)($b['id'] ?? 0);
+        $text = trim((string)($b['body'] ?? ''));
+        if (!in_array($type, $types, true) || $id <= 0) json_response(['error' => 'Invalid thread.'], 400);
+        if ($text === '' || strlen($text) > 1000) json_response(['error' => 'Write a message of up to 1000 characters.'], 400);
+        $pdo->prepare('INSERT INTO order_comments (ref_type, ref_id, author_id, body) VALUES (?, ?, ?, ?)')->execute([$type, $id, $user['uid'], $text]);
+        $pdo->prepare('INSERT INTO thread_reads (user_id, ref_type, ref_id, last_id) VALUES (?, ?, ?, ?) ON CONFLICT(user_id, ref_type, ref_id) DO UPDATE SET last_id = excluded.last_id')
+            ->execute([$user['uid'], $type, $id, (int)$pdo->lastInsertId()]);
+        log_audit($pdo, $user, 'COMMENT_ADDED', 'order_comments', "$type:$id", substr($text, 0, 120));
+        bump_sync_rev($pdo);
+        json_response(['ok' => true], 201);
+    }
+    json_response(['error' => 'Method not allowed.'], 405);
+}
+
+
+/** Unread messages addressed to this user: department members, the order owner and anyone who already took part. */
+function unread_message_alerts(PDO $pdo, array $user): array
+{
+    $uid = (int)$user['uid'];
+    $rows = $pdo->query("
+        SELECT c.ref_type, c.ref_id, COUNT(*) AS n, MAX(c.id) AS last_id
+        FROM order_comments c
+        LEFT JOIN thread_reads r ON r.user_id = $uid AND r.ref_type = c.ref_type AND r.ref_id = c.ref_id
+        WHERE c.author_id != $uid AND c.id > COALESCE(r.last_id, 0)
+        GROUP BY c.ref_type, c.ref_id ORDER BY MAX(c.id) DESC LIMIT 40
+    ")->fetchAll();
+    $alerts = [];
+    foreach ($rows as $r) {
+        $type = $r['ref_type'];
+        $id = (int)$r['ref_id'];
+        $joined = (int)$pdo->query("SELECT COUNT(*) FROM order_comments WHERE ref_type = " . $pdo->quote($type) . " AND ref_id = $id AND author_id = $uid")->fetchColumn() > 0;
+        $mine = false;
+        $label = '';
+        if ($type === 'lab') {
+            $o = $pdo->query("SELECT request_no, test_name, requested_by FROM lab_requests WHERE id = $id")->fetch();
+            if (!$o) continue;
+            $mine = has_perm($user, 'lab.process') || (int)$o['requested_by'] === $uid;
+            $label = "{$o['test_name']} ({$o['request_no']})";
+        } elseif ($type === 'radiology') {
+            $o = $pdo->query("SELECT request_no, exam_name, requested_by FROM imaging_requests WHERE id = $id")->fetch();
+            if (!$o) continue;
+            $mine = has_perm($user, 'radiology.process') || (int)$o['requested_by'] === $uid;
+            $label = "{$o['exam_name']} ({$o['request_no']})";
+        } elseif ($type === 'prescription') {
+            $o = $pdo->query("SELECT rx_no, doctor_id FROM prescriptions WHERE id = $id")->fetch();
+            if (!$o) continue;
+            $mine = has_perm($user, 'pharmacy.dispense') || (int)$o['doctor_id'] === $uid;
+            $label = $o['rx_no'];
+        } else {
+            $o = $pdo->query("SELECT e.visit_no, e.doctor_id, e.created_by, p.full_name FROM encounters e JOIN patients p ON p.id = e.patient_id WHERE e.id = $id")->fetch();
+            if (!$o) continue;
+            $mine = (int)$o['doctor_id'] === $uid || (int)$o['created_by'] === $uid || has_perm($user, 'nursing.record') || has_perm($user, 'visits.create');
+            $label = "{$o['visit_no']} · {$o['full_name']}";
+        }
+        if (!$mine && !$joined) continue;
+        $last = $pdo->query('SELECT c.body, u.full_name FROM order_comments c JOIN users u ON u.id = c.author_id WHERE c.id = ' . (int)$r['last_id'])->fetch();
+        $alerts[] = [
+            'type' => 'info', 'category' => 'New message',
+            'message' => "{$last['full_name']} wrote on $label: " . substr((string)$last['body'], 0, 90) . ((int)$r['n'] > 1 ? " (+" . ((int)$r['n'] - 1) . ' more)' : ''),
+            'ref_type' => $type, 'ref_id' => $id,
+        ];
+    }
+    return $alerts;
+}
+
+
+/** Break-glass treatment: with active emergency access, an unpaid visit can be treated now and billed later. */
+function handle_emergency_visit(PDO $pdo, ?int $id, array $user): never
+{
+    if (!has_perm($user, 'emergency.active')) {
+        json_response(['error' => 'Turn on emergency access first (red button at the top).'], 403);
+    }
+    if (!has_perm($user, 'nursing.record') && !has_perm($user, 'consultation.write')) {
+        json_response(['error' => 'Access denied: insufficient role permissions.'], 403);
+    }
+    $enc = $id ? $pdo->query("SELECT e.*, p.full_name FROM encounters e JOIN patients p ON p.id = e.patient_id WHERE e.id = $id")->fetch() : false;
+    if (!$enc) json_response(['error' => 'Visit not found.'], 404);
+    if ($enc['status'] === 'Completed') json_response(['error' => 'This visit is already completed.'], 409);
+    $body = read_json_body();
+    $toDoctor = ($body['send_to'] ?? 'nursing') === 'doctor' && has_perm($user, 'consultation.write');
+    $pdo->prepare("UPDATE encounters SET visit_type = 'Emergency', approval_status = 'Approved', status = ? WHERE id = ?")
+        ->execute([$toDoctor ? 'Waiting Doctor' : 'Registered', $id]);
+    $pdo->prepare("UPDATE patients SET status = 'Active' WHERE id = ?")->execute([$enc['patient_id']]);
+    $em = $pdo->query('SELECT reason FROM emergency_access_logs WHERE user_id = ' . (int)$user['uid'] . ' ORDER BY id DESC LIMIT 1')->fetch();
+    log_audit($pdo, $user, 'EMERGENCY_VISIT_STARTED', 'encounters', (string)$id, "{$enc['visit_no']} {$enc['full_name']} treated before payment. Reason: " . ($em['reason'] ?? ''));
+    bump_sync_rev($pdo);
+    json_response(['ok' => true, 'status' => $toDoctor ? 'Waiting Doctor' : 'Registered']);
 }

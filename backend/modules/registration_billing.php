@@ -3,6 +3,21 @@ declare(strict_types=1);
 
 function handle_patients(PDO $pdo, string $method, ?int $id, array $user): never
 {
+    if ($method === 'DELETE' && $id !== null) {
+        require_perm($user, 'patients.delete_unused');
+        $p = $pdo->query("SELECT id, mrn, full_name FROM patients WHERE id = $id")->fetch();
+        if (!$p) json_response(['error' => 'Patient not found.'], 404);
+        $visits = (int)$pdo->query("SELECT COUNT(*) FROM encounters WHERE patient_id = $id")->fetchColumn();
+        $claims = (int)$pdo->query("SELECT COUNT(*) FROM patient_merge_requests WHERE primary_id = $id OR duplicate_id = $id")->fetchColumn();
+        if ($visits > 0 || $claims > 0) {
+            json_response(['error' => 'This patient has visits or merge history and cannot be deleted. Use Merge for duplicates.'], 409);
+        }
+        $pdo->prepare('DELETE FROM patients WHERE id = ?')->execute([$id]);
+        log_audit($pdo, $user, 'PATIENT_DELETED_UNUSED', 'patients', (string)$id, "{$p['mrn']} {$p['full_name']} deleted (no visits)");
+        bump_sync_rev($pdo);
+        json_response(['ok' => true]);
+    }
+
     if ($method === 'GET') {
         require_perm($user, 'patients.view');
         if ($id !== null) {
@@ -210,6 +225,28 @@ function handle_patients(PDO $pdo, string $method, ?int $id, array $user): never
 }
 function handle_encounters(PDO $pdo, string $method, ?int $id, array $user): never
 {
+    if ($method === 'DELETE' && $id !== null) {
+        require_perm($user, 'visits.cancel');
+        $e = $pdo->query("SELECT id, visit_no, status FROM encounters WHERE id = $id")->fetch();
+        if (!$e) json_response(['error' => 'Visit not found.'], 404);
+        $busy = 0;
+        foreach (['nursing_assessments', 'consultations', 'lab_requests', 'imaging_requests', 'prescriptions'] as $t) {
+            $busy += (int)$pdo->query("SELECT COUNT(*) FROM $t WHERE encounter_id = $id")->fetchColumn();
+        }
+        $paid = (float)$pdo->query("SELECT COALESCE(SUM(paid_amount), 0) FROM invoices WHERE encounter_id = $id")->fetchColumn();
+        if ($busy > 0 || $paid > 0.01) {
+            json_response(['error' => 'This visit already has clinical activity or payments and cannot be cancelled.'], 409);
+        }
+        foreach ($pdo->query("SELECT id FROM invoices WHERE encounter_id = $id")->fetchAll(PDO::FETCH_COLUMN) as $iid) {
+            $pdo->prepare('DELETE FROM invoice_items WHERE invoice_id = ?')->execute([$iid]);
+        }
+        $pdo->prepare('DELETE FROM invoices WHERE encounter_id = ?')->execute([$id]);
+        $pdo->prepare('DELETE FROM encounters WHERE id = ?')->execute([$id]);
+        log_audit($pdo, $user, 'VISIT_CANCELLED', 'encounters', (string)$id, "{$e['visit_no']} cancelled (no activity)");
+        bump_sync_rev($pdo);
+        json_response(['ok' => true]);
+    }
+
     if ($method === 'GET') {
         require_perm($user, 'visits.view');
         $status = trim((string)($_GET['status'] ?? ''));
@@ -310,6 +347,18 @@ function handle_encounters(PDO $pdo, string $method, ?int $id, array $user): nev
 }
 function handle_services(PDO $pdo, string $method, ?int $id, array $user): never
 {
+    if ($method === 'DELETE' && $id !== null) {
+        require_perm($user, 'services.manage');
+        $used = (int)$pdo->query("SELECT COUNT(*) FROM invoice_items WHERE service_id = $id")->fetchColumn()
+            + (int)$pdo->query("SELECT COUNT(*) FROM lab_requests WHERE service_id = $id")->fetchColumn()
+            + (int)$pdo->query("SELECT COUNT(*) FROM imaging_requests WHERE service_id = $id")->fetchColumn();
+        if ($used > 0) json_response(['error' => 'This service has already been used on invoices or orders. Deactivate it instead.'], 409);
+        $pdo->prepare('DELETE FROM services WHERE id = ?')->execute([$id]);
+        log_audit($pdo, $user, 'SERVICE_DELETED_UNUSED', 'services', (string)$id, 'Deleted unused service');
+        bump_sync_rev($pdo);
+        json_response(['ok' => true]);
+    }
+
     if ($method === 'GET') {
         $cat = trim((string)($_GET['category'] ?? ''));
         if ($cat !== '') {
@@ -358,6 +407,23 @@ function handle_services(PDO $pdo, string $method, ?int $id, array $user): never
 
 function handle_invoices(PDO $pdo, string $method, ?int $id, array $user): never
 {
+    if ($method === 'DELETE' && $id !== null) {
+        require_perm($user, 'billing.cancel_invoice');
+        $inv = $pdo->query("SELECT * FROM invoices WHERE id = $id")->fetch();
+        if (!$inv) json_response(['error' => 'Invoice not found.'], 404);
+        if ((float)$inv['paid_amount'] > 0.01) json_response(['error' => 'This invoice already has payments. Use a refund instead.'], 409);
+        if (!empty($inv['claim_id'])) json_response(['error' => 'This invoice is part of an insurance claim.'], 409);
+        $linked = (int)$pdo->query("SELECT COUNT(*) FROM lab_requests WHERE invoice_id = $id AND status NOT IN ('Cancelled')")->fetchColumn()
+            + (int)$pdo->query("SELECT COUNT(*) FROM imaging_requests WHERE invoice_id = $id AND status NOT IN ('Cancelled')")->fetchColumn()
+            + (int)$pdo->query("SELECT COUNT(*) FROM prescriptions WHERE invoice_id = $id")->fetchColumn();
+        if ($linked > 0) json_response(['error' => 'This invoice belongs to a lab, imaging or pharmacy order. Cancel that order instead.'], 409);
+        $pdo->prepare('DELETE FROM invoice_items WHERE invoice_id = ?')->execute([$id]);
+        $pdo->prepare('DELETE FROM invoices WHERE id = ?')->execute([$id]);
+        log_audit($pdo, $user, 'INVOICE_CANCELLED', 'invoices', (string)$id, "{$inv['invoice_no']} cancelled (unpaid, unused)");
+        bump_sync_rev($pdo);
+        json_response(['ok' => true]);
+    }
+
     if ($method === 'GET') {
         require_perm($user, 'billing.view');
         if ($id !== null) {

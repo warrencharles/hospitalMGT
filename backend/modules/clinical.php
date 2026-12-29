@@ -168,12 +168,26 @@ function handle_lab(PDO $pdo, string $method, ?int $id, array $user): never
         $rows = $stmt->fetchAll();
         $isLabTech = has_perm($user, 'lab.process');
         foreach ($rows as &$row) {
-            $row['is_final'] = $row['status'] === 'Verified';
+            $row['is_final'] = in_array($row['status'], ['Verified', 'Completed'], true);
             if (!$row['is_final'] && !$isLabTech) {
                 $row['result_value'] = $row['result_value'] ? 'Pending Verification' : '';
             }
         }
         json_response($rows);
+    }
+
+    if ($method === 'DELETE' && $id !== null) {
+        require_perm($user, 'lab.request', 'admin.departments');
+        $req = $pdo->query("SELECT * FROM lab_requests WHERE id = $id")->fetch();
+        if (!$req) json_response(['error' => 'Lab request not found.'], 404);
+        if (!in_array($req['status'], ['Requested', 'Cancelled'], true)) {
+            json_response(['error' => "Cannot delete lab request in '{$req['status']}' status. Only uncollected Requested orders can be deleted."], 409);
+        }
+        cancel_unused_invoice($pdo, isset($req['invoice_id']) ? (int)$req['invoice_id'] : null, $user, "Deleted unused lab request {$req['request_no']}");
+        $pdo->prepare('DELETE FROM lab_requests WHERE id = ?')->execute([$id]);
+        log_audit($pdo, $user, 'LAB_REQUEST_DELETED', 'lab_requests', $req['request_no'], "Deleted unused lab order {$req['test_name']}");
+        bump_sync_rev($pdo);
+        json_response(['ok' => true]);
     }
 
     $body = read_json_body();
@@ -222,15 +236,50 @@ function handle_lab(PDO $pdo, string $method, ?int $id, array $user): never
     }
 
     if ($method === 'PATCH' && $id !== null) {
-        require_perm($user, 'lab.process');
         $req = $pdo->query("SELECT * FROM lab_requests WHERE id = $id")->fetch();
         if (!$req) json_response(['error' => 'Lab request not found.'], 404);
+
+        $docAction = trim((string)($body['doctor_action'] ?? ''));
+        if ($docAction !== '') {
+            require_perm($user, 'consultation.write');
+            $note = trim((string)($body['note'] ?? ''));
+            $now = date('Y-m-d H:i:s');
+            if ($docAction === 'expedite') {
+                $pdo->prepare('UPDATE lab_requests SET is_urgent_ping = 1, reminder_note = ?, reminded_at = ? WHERE id = ?')
+                    ->execute([$note !== '' ? $note : 'Doctor requested urgent update', $now, $id]);
+                log_audit($pdo, $user, 'LAB_EXPEDITED', 'lab_requests', $req['request_no'], $note ?: 'Doctor requested urgent update');
+            } elseif ($docAction === 'accept' || $docAction === 'accept_and_close') {
+                if (!in_array($req['status'], ['Verified', 'Completed'], true)) {
+                    json_response(['error' => 'Only verified results can be accepted by the doctor.'], 400);
+                }
+                $pdo->prepare("UPDATE lab_requests SET status = 'Completed', doctor_review_status = 'Accepted', doctor_review_notes = ?, doctor_reviewed_by = ?, doctor_reviewed_at = ?, is_urgent_ping = 0 WHERE id = ?")
+                    ->execute([$note, $user['uid'], $now, $id]);
+                if ($docAction === 'accept_and_close') {
+                    $pdo->prepare("UPDATE encounters SET status = 'Completed', completed_at = COALESCE(completed_at, ?) WHERE id = ?")->execute([$now, $req['encounter_id']]);
+                    $pdo->prepare("UPDATE consultations SET status = 'Completed', completed_at = COALESCE(completed_at, ?) WHERE encounter_id = ? AND status != 'Completed'")->execute([$now, $req['encounter_id']]);
+                    log_audit($pdo, $user, 'CASE_CLOSED_AFTER_LAB', 'encounters', (string)$req['encounter_id'], "Accepted {$req['request_no']} and closed visit");
+                } else {
+                    log_audit($pdo, $user, 'LAB_RESULT_ACCEPTED', 'lab_requests', $req['request_no'], $note ?: 'Accepted by doctor');
+                }
+            } elseif ($docAction === 'request_repeat') {
+                if ($note === '') json_response(['error' => 'Provide a reason for requesting a repeat test.'], 400);
+                $pdo->prepare("UPDATE lab_requests SET status = 'Repeat Requested', doctor_review_status = 'Repeat Requested', doctor_review_notes = ?, doctor_reviewed_by = ?, doctor_reviewed_at = ?, is_urgent_ping = 1 WHERE id = ?")
+                    ->execute([$note, $user['uid'], $now, $id]);
+                log_audit($pdo, $user, 'LAB_REPEAT_REQUESTED', 'lab_requests', $req['request_no'], $note);
+            } else {
+                json_response(['error' => 'Unknown doctor action.'], 400);
+            }
+            bump_sync_rev($pdo);
+            json_response($pdo->query("SELECT * FROM lab_requests WHERE id = $id")->fetch());
+        }
+
+        require_perm($user, 'lab.process');
 
         if (trim((string)($body['status'] ?? $req['status'])) !== $req['status'] && !in_array((string)($body['status'] ?? ''), ['Cancelled'], true)) {
             require_charge_cleared($pdo, isset($req['invoice_id']) ? (int)$req['invoice_id'] : null, (int)$req['encounter_id']);
         }
         $amendReason = trim((string)($body['amendment_reason'] ?? ''));
-        if ($req['status'] === 'Verified') {
+        if (in_array($req['status'], ['Verified', 'Completed'], true)) {
             require_perm($user, 'lab.amend');
             if ($amendReason === '') {
                 json_response(['error' => 'Verified lab results cannot be modified silently. Provide an amendment reason.'], 400);
@@ -238,10 +287,18 @@ function handle_lab(PDO $pdo, string $method, ?int $id, array $user): never
         }
 
         $status = trim((string)($body['status'] ?? $req['status']));
+        if (in_array($status, ['Completed', 'Repeat Requested'], true) && $status !== $req['status']) {
+            json_response(['error' => 'Only the doctor can accept or send back lab results.'], 403);
+        }
+        if ($req['status'] === 'Completed' && $status === 'Completed') {
+            // an amended result must be reviewed by the doctor again
+            $status = 'Verified';
+            $pdo->prepare("UPDATE lab_requests SET doctor_review_status = 'Amended - review again' WHERE id = ?")->execute([$id]);
+        }
         $verifiedBy = $status === 'Verified' ? $user['uid'] : $req['verified_by'];
         $verifiedAt = $status === 'Verified' ? date('Y-m-d H:i:s') : $req['verified_at'];
 
-        $stmt = $pdo->prepare('UPDATE lab_requests SET specimen_type = ?, specimen_id = ?, collected_at = ?, received_at = ?, sample_condition = ?, test_method = ?, equipment_used = ?, status = ?, result_value = ?, unit = ?, reference_range = ?, abnormal_flag = ?, lab_remarks = ?, is_critical = ?, notified_doctor = ?, rejection_reason = ?, amendment_reason = ?, verified_by = ?, verified_at = ? WHERE id = ?');
+        $stmt = $pdo->prepare('UPDATE lab_requests SET specimen_type = ?, specimen_id = ?, collected_at = ?, received_at = ?, sample_condition = ?, test_method = ?, equipment_used = ?, status = ?, result_value = ?, unit = ?, reference_range = ?, abnormal_flag = ?, lab_remarks = ?, is_critical = ?, notified_doctor = ?, rejection_reason = ?, amendment_reason = ?, verified_by = ?, verified_at = ?, is_urgent_ping = 0 WHERE id = ?');
         $stmt->execute([
             trim((string)($body['specimen_type'] ?? $req['specimen_type'])),
             trim((string)($body['specimen_id'] ?? $req['specimen_id'])),
@@ -280,13 +337,27 @@ function handle_radiology(PDO $pdo, string $method, ?int $id, array $user): neve
         $rows = $pdo->query("SELECT r.*, e.visit_no, p.mrn, p.full_name AS patient_name, u.full_name AS requested_by_name, ci.balance AS charge_balance, ci.invoice_no AS charge_invoice, ci.service_authorized AS charge_authorized, e.payment_category AS visit_category, e.visit_type AS visit_kind FROM imaging_requests r LEFT JOIN invoices ci ON ci.id = r.invoice_id JOIN encounters e ON e.id = r.encounter_id JOIN patients p ON p.id = r.patient_id LEFT JOIN users u ON u.id = r.requested_by ORDER BY r.id DESC LIMIT 150")->fetchAll();
         $isRad = has_perm($user, 'radiology.process');
         foreach ($rows as &$row) {
-            $row['is_final'] = $row['status'] === 'Verified';
+            $row['is_final'] = in_array($row['status'], ['Verified', 'Completed'], true);
             if (!$row['is_final'] && !$isRad) {
                 $row['findings'] = $row['findings'] ? 'Pending Verification' : '';
                 $row['impression'] = $row['impression'] ? 'Pending Verification' : '';
             }
         }
         json_response($rows);
+    }
+
+    if ($method === 'DELETE' && $id !== null) {
+        require_perm($user, 'radiology.request', 'admin.departments');
+        $req = $pdo->query("SELECT * FROM imaging_requests WHERE id = $id")->fetch();
+        if (!$req) json_response(['error' => 'Imaging request not found.'], 404);
+        if (!in_array($req['status'], ['Requested', 'Cancelled'], true)) {
+            json_response(['error' => "Cannot delete imaging request in '{$req['status']}' status. Only unscheduled Requested orders can be deleted."], 409);
+        }
+        cancel_unused_invoice($pdo, isset($req['invoice_id']) ? (int)$req['invoice_id'] : null, $user, "Deleted unused radiology request {$req['request_no']}");
+        $pdo->prepare('DELETE FROM imaging_requests WHERE id = ?')->execute([$id]);
+        log_audit($pdo, $user, 'RADIOLOGY_REQUEST_DELETED', 'imaging_requests', $req['request_no'], "Deleted unused imaging order {$req['exam_name']}");
+        bump_sync_rev($pdo);
+        json_response(['ok' => true]);
     }
 
     if ($method === 'POST' && $id !== null && isset($_FILES['image'])) {
@@ -352,15 +423,50 @@ function handle_radiology(PDO $pdo, string $method, ?int $id, array $user): neve
     }
 
     if ($method === 'PATCH' && $id !== null) {
-        require_perm($user, 'radiology.process');
         $req = $pdo->query("SELECT * FROM imaging_requests WHERE id = $id")->fetch();
         if (!$req) json_response(['error' => 'Imaging request not found.'], 404);
+
+        $docAction = trim((string)($body['doctor_action'] ?? ''));
+        if ($docAction !== '') {
+            require_perm($user, 'consultation.write');
+            $note = trim((string)($body['note'] ?? ''));
+            $now = date('Y-m-d H:i:s');
+            if ($docAction === 'expedite') {
+                $pdo->prepare('UPDATE imaging_requests SET is_urgent_ping = 1, reminder_note = ?, reminded_at = ? WHERE id = ?')
+                    ->execute([$note !== '' ? $note : 'Doctor requested urgent update', $now, $id]);
+                log_audit($pdo, $user, 'RADIOLOGY_EXPEDITED', 'imaging_requests', $req['request_no'], $note ?: 'Doctor requested urgent update');
+            } elseif ($docAction === 'accept' || $docAction === 'accept_and_close') {
+                if (!in_array($req['status'], ['Verified', 'Completed'], true)) {
+                    json_response(['error' => 'Only verified reports can be accepted by the doctor.'], 400);
+                }
+                $pdo->prepare("UPDATE imaging_requests SET status = 'Completed', doctor_review_status = 'Accepted', doctor_review_notes = ?, doctor_reviewed_by = ?, doctor_reviewed_at = ?, is_urgent_ping = 0 WHERE id = ?")
+                    ->execute([$note, $user['uid'], $now, $id]);
+                if ($docAction === 'accept_and_close') {
+                    $pdo->prepare("UPDATE encounters SET status = 'Completed', completed_at = COALESCE(completed_at, ?) WHERE id = ?")->execute([$now, $req['encounter_id']]);
+                    $pdo->prepare("UPDATE consultations SET status = 'Completed', completed_at = COALESCE(completed_at, ?) WHERE encounter_id = ? AND status != 'Completed'")->execute([$now, $req['encounter_id']]);
+                    log_audit($pdo, $user, 'CASE_CLOSED_AFTER_RADIOLOGY', 'encounters', (string)$req['encounter_id'], "Accepted {$req['request_no']} and closed visit");
+                } else {
+                    log_audit($pdo, $user, 'RADIOLOGY_REPORT_ACCEPTED', 'imaging_requests', $req['request_no'], $note ?: 'Accepted by doctor');
+                }
+            } elseif ($docAction === 'request_repeat') {
+                if ($note === '') json_response(['error' => 'Provide a reason for requesting a repeat examination.'], 400);
+                $pdo->prepare("UPDATE imaging_requests SET status = 'Repeat Requested', doctor_review_status = 'Repeat Requested', doctor_review_notes = ?, doctor_reviewed_by = ?, doctor_reviewed_at = ?, is_urgent_ping = 1 WHERE id = ?")
+                    ->execute([$note, $user['uid'], $now, $id]);
+                log_audit($pdo, $user, 'RADIOLOGY_REPEAT_REQUESTED', 'imaging_requests', $req['request_no'], $note);
+            } else {
+                json_response(['error' => 'Unknown doctor action.'], 400);
+            }
+            bump_sync_rev($pdo);
+            json_response($pdo->query("SELECT * FROM imaging_requests WHERE id = $id")->fetch());
+        }
+
+        require_perm($user, 'radiology.process');
 
         if (trim((string)($body['status'] ?? $req['status'])) !== $req['status'] && !in_array((string)($body['status'] ?? ''), ['Cancelled'], true)) {
             require_charge_cleared($pdo, isset($req['invoice_id']) ? (int)$req['invoice_id'] : null, (int)$req['encounter_id']);
         }
         $amendReason = trim((string)($body['amendment_reason'] ?? ''));
-        if ($req['status'] === 'Verified') {
+        if (in_array($req['status'], ['Verified', 'Completed'], true)) {
             require_perm($user, 'radiology.amend');
             if ($amendReason === '') {
                 json_response(['error' => 'Verified radiology reports cannot be modified silently. Provide an amendment reason.'], 400);
@@ -368,10 +474,18 @@ function handle_radiology(PDO $pdo, string $method, ?int $id, array $user): neve
         }
 
         $status = trim((string)($body['status'] ?? $req['status']));
+        if (in_array($status, ['Completed', 'Repeat Requested'], true) && $status !== $req['status']) {
+            json_response(['error' => 'Only the doctor can accept or send back radiology reports.'], 403);
+        }
+        if ($req['status'] === 'Completed' && $status === 'Completed') {
+            // an amended result must be reviewed by the doctor again
+            $status = 'Verified';
+            $pdo->prepare("UPDATE imaging_requests SET doctor_review_status = 'Amended - review again' WHERE id = ?")->execute([$id]);
+        }
         $verifiedBy = $status === 'Verified' ? $user['uid'] : $req['verified_by'];
         $verifiedAt = $status === 'Verified' ? date('Y-m-d H:i:s') : $req['verified_at'];
 
-        $stmt = $pdo->prepare('UPDATE imaging_requests SET scheduled_at = ?, room = ?, radiographer = ?, pregnancy_screen = ?, technique = ?, status = ?, findings = ?, impression = ?, report_text = ?, is_critical = ?, amendment_reason = ?, verified_by = ?, verified_at = ? WHERE id = ?');
+        $stmt = $pdo->prepare('UPDATE imaging_requests SET scheduled_at = ?, room = ?, radiographer = ?, pregnancy_screen = ?, technique = ?, status = ?, findings = ?, impression = ?, report_text = ?, is_critical = ?, amendment_reason = ?, verified_by = ?, verified_at = ?, is_urgent_ping = 0 WHERE id = ?');
         $stmt->execute([
             trim((string)($body['scheduled_at'] ?? $req['scheduled_at'])),
             trim((string)($body['room'] ?? $req['room'] ?? '')),

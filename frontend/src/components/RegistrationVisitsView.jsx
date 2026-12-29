@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useConfirm } from '../confirm.jsx';
+import ActionMenu from '../ActionMenu.jsx';
+import Thread from '../Thread.jsx';
 import { apiFetch, hasPerm } from '../api.js';
 import { useRealtimeSync } from '../useRealtimeSync.js';
 import Modal from '../Modal.jsx';
@@ -152,6 +154,30 @@ export default function RegistrationVisitsView({ user, notify }) {
     }
   }
 
+  async function deletePatient(p) {
+    const ok = await confirm({ title: `Delete ${p.full_name}?`, message: `${p.mrn} has no visits, so the record is removed permanently. This is recorded in the audit trail.`, confirmLabel: 'Delete patient', tone: 'danger' });
+    if (!ok) return;
+    try {
+      await apiFetch(`/api/patients/${p.id}`, { method: 'DELETE' });
+      notify('Patient record deleted');
+      loadData();
+    } catch (err) {
+      notify(err.message);
+    }
+  }
+
+  async function cancelVisit(e) {
+    const ok = await confirm({ title: `Cancel visit ${e.visit_no}?`, message: `${e.patient_name} has no payments or clinical activity on this visit. Its unpaid invoice is removed.`, confirmLabel: 'Cancel visit', tone: 'danger' });
+    if (!ok) return;
+    try {
+      await apiFetch(`/api/encounters/${e.id}`, { method: 'DELETE' });
+      notify('Visit cancelled');
+      loadData();
+    } catch (err) {
+      notify(err.message);
+    }
+  }
+
   async function approveVisit(enc) {
     const ok = await confirm({ title: `Approve ${enc.visit_no} without full payment?`, message: 'Use this only for insurance or authorised credit. The patient moves to Nursing & Triage.', confirmLabel: 'Approve visit' });
     if (!ok) return;
@@ -176,6 +202,7 @@ export default function RegistrationVisitsView({ user, notify }) {
   }
 
   const [mergeFor, setMergeFor] = useState(null);
+  const [threadVisit, setThreadVisit] = useState(null);
   const [mergeForm, setMergeForm] = useState({ primary_id: '', reason: '' });
 
   async function submitMerge(e) {
@@ -258,18 +285,15 @@ export default function RegistrationVisitsView({ user, notify }) {
                       </span>
                     </td>
                     <td>
-                      <div className="toolbar">
-                        {hasPerm(user, 'visits.create') && (
-                          <button className="btn btn-primary btn-sm" onClick={() => openNewVisit(p)}>+ New Visit</button>
-                        )}
-                        <button className="btn btn-secondary btn-sm" onClick={() => viewHistory(p.id)}>Record</button>
-                        {hasPerm(user, 'patients.edit') && (
-                          <button className="btn btn-secondary btn-sm" onClick={() => openEditPatient(p)}>Edit</button>
-                        )}
-                        {hasPerm(user, 'patients.request_merge') && (
-                          <button className="btn btn-secondary btn-sm" onClick={() => { setMergeFor(p); setMergeForm({ primary_id: '', reason: '' }); }}>Merge</button>
-                        )}
-                      </div>
+                      <ActionMenu
+                        primary={hasPerm(user, 'visits.create') ? { label: '+ New visit', onClick: () => openNewVisit(p) } : { label: 'Open record', onClick: () => viewHistory(p.id) }}
+                        items={[
+                          hasPerm(user, 'visits.create') && { group: 'Patient', label: 'Open record / history', onClick: () => viewHistory(p.id) },
+                          hasPerm(user, 'patients.edit') && { group: 'Patient', label: 'Edit details', onClick: () => openEditPatient(p) },
+                          hasPerm(user, 'patients.request_merge') && { group: 'Duplicates', label: 'Request merge into another record', onClick: () => { setMergeFor(p); setMergeForm({ primary_id: '', reason: '' }); } },
+                          hasPerm(user, 'patients.delete_unused') && { group: 'Danger zone', label: 'Delete patient (no visits)', tone: 'danger', onClick: () => deletePatient(p) },
+                        ]}
+                      />
                     </td>
                   </tr>
                 ))}
@@ -305,11 +329,12 @@ export default function RegistrationVisitsView({ user, notify }) {
                       {e.approval_status === 'Approved' ? (
                         <span style={{ fontSize: 12, color: 'var(--muted)' }}>Sent to Nursing</span>
                       ) : (
-                        hasPerm(user, 'visits.update') && (
-                          <button className="btn btn-primary btn-sm" onClick={() => approveVisit(e)}>
-                            Approve &amp; Send to Nursing
-                          </button>
-                        )
+                        <ActionMenu
+                          primary={hasPerm(user, 'billing.collect_payment', 'billing.approve_adjustment') ? { label: 'Approve & send to nursing', onClick: () => approveVisit(e) } : undefined}
+                          items={[
+                            hasPerm(user, 'visits.cancel') && { group: 'Danger zone', label: 'Cancel this visit', tone: 'danger', onClick: () => cancelVisit(e) },
+                          ]}
+                        />
                       )}
                     </td>
                   </tr>
@@ -326,7 +351,7 @@ export default function RegistrationVisitsView({ user, notify }) {
           <div className="table-wrap">
             <table>
               <thead>
-                <tr><th>Visit #</th><th>Patient</th><th>Department / Doctor</th><th>Approval</th><th>Clinical Status</th><th>Created</th></tr>
+                <tr><th>Visit #</th><th>Patient</th><th>Department / Doctor</th><th>Approval</th><th>Clinical Status</th><th>Created</th><th></th></tr>
               </thead>
               <tbody>
                 {encounters.map((e) => (
@@ -337,6 +362,15 @@ export default function RegistrationVisitsView({ user, notify }) {
                     <td><span className={`badge ${e.approval_status === 'Approved' ? 'badge-success' : 'badge-warning'}`}>{e.approval_status}</span></td>
                     <td><span className={`badge ${e.status === 'Completed' ? 'badge-success' : 'badge-info'}`}>{e.status}</span></td>
                     <td style={{ fontSize: 12, color: 'var(--muted)' }}>{e.created_at}</td>
+                    <td className="row-actions">
+                      <ActionMenu
+                        label="Actions"
+                        items={[
+                          { group: 'Team', label: 'Messages about this visit', onClick: () => setThreadVisit(e) },
+                          hasPerm(user, 'visits.cancel') && e.approval_status !== 'Approved' && { group: 'Danger zone', label: 'Cancel this visit', tone: 'danger', onClick: () => cancelVisit(e) },
+                        ]}
+                      />
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -549,8 +583,13 @@ export default function RegistrationVisitsView({ user, notify }) {
         )}
       </Modal>
 
+        <Modal isOpen={Boolean(threadVisit)} onClose={() => setThreadVisit(null)} title={threadVisit ? `Messages · ${threadVisit.visit_no} · ${threadVisit.patient_name}` : ''} maxWidth={560}>
+        {threadVisit && <Thread type="visit" id={threadVisit.id} user={user} notify={notify} placeholder="e.g. Patient is waiting at the cashier" />}
+      </Modal>
+
       <Modal isOpen={Boolean(mergeFor)} onClose={() => setMergeFor(null)} title="Request Duplicate Merge" maxWidth={480}>
-        {mergeFor && (
+
+      {mergeFor && (
           <>
             <p className="hint" style={{ marginTop: 0 }}>Duplicate record: <strong>{mergeFor.full_name}</strong> ({mergeFor.mrn}). All visits, bills and results move to the record you keep. The Hospital Administrator must approve.</p>
             <form onSubmit={submitMerge}>

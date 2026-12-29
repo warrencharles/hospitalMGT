@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import Portal from '../Portal.jsx';
 import { apiFetch, hasPerm } from '../api.js';
 import { useConfirm } from '../confirm.jsx';
 import { useRealtimeSync } from '../useRealtimeSync.js';
@@ -118,7 +119,7 @@ export default function ClaimsView({ user, currency, notify }) {
       </div>
 
       {modal && (
-        <div className="modal-backdrop">
+        <Portal><div className="modal-backdrop">
           <div className="modal" style={{ maxWidth: 420 }}>
             <h3 style={{ marginTop: 0 }}>{modal.kind === 'approve' ? 'Insurer Approved' : modal.kind === 'reject' ? 'Insurer Rejected' : 'Record Insurer Payment'} · {modal.claim.claim_no}</h3>
             <form onSubmit={submitModal}>
@@ -140,7 +141,7 @@ export default function ClaimsView({ user, currency, notify }) {
               </div>
             </form>
           </div>
-        </div>
+        </div></Portal>
       )}
     </>
   );

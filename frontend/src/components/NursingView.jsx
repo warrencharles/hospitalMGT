@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import { apiFetch, hasPerm } from '../api.js';
 import { useRealtimeSync } from '../useRealtimeSync.js';
-import Modal from '../Modal.jsx';
+import Drawer from '../Drawer.jsx';
+import EmergencyPanel from './EmergencyPanel.jsx';
+import Thread from '../Thread.jsx';
 
 const EMPTY_VITALS = {
   bp_systolic: '',
@@ -81,6 +83,7 @@ export default function NursingView({ user, notify }) {
 
   return (
     <>
+      <EmergencyPanel user={user} notify={notify} onChanged={() => (typeof loadAll === 'function' ? loadAll() : typeof loadQueue === 'function' ? loadQueue() : null)} />
       <div className="card">
         <div className="card-header">
           <h3>Approved Patients Awaiting Vitals ({encounters.length})</h3>
@@ -143,10 +146,18 @@ export default function NursingView({ user, notify }) {
         </div>
       </div>
 
-      <Modal
+      <Drawer
         isOpen={Boolean(selectedVisit)}
         onClose={() => setSelectedVisit(null)}
-        title={selectedVisit ? `Nursing Triage — ${selectedVisit.patient_name} (${selectedVisit.visit_no})` : ''}
+        width={760}
+        title={selectedVisit ? selectedVisit.patient_name : ''}
+        subtitle={selectedVisit ? `${selectedVisit.mrn} · ${selectedVisit.visit_no} · Nursing triage` : ''}
+        footer={selectedVisit && (
+          <>
+            <button type="button" className="btn btn-secondary" onClick={() => setSelectedVisit(null)}>Cancel</button>
+            <button type="submit" form="triage-form" className="btn btn-primary">{form.refer_to_doctor ? 'Save & send to doctor' : 'Save'}</button>
+          </>
+        )}
       >
         {selectedVisit && (
           <>
@@ -157,7 +168,7 @@ export default function NursingView({ user, notify }) {
                 {history.map((h) => `${String(h.created_at).slice(0, 10)}: BP ${h.bp_systolic || '-'}/${h.bp_diastolic || '-'}, Pulse ${h.pulse_rate || '-'}, Wt ${h.weight_kg || '-'}kg`).join(' · ')}
               </div>
             )}
-            <form onSubmit={submitVitals}>
+            <form id="triage-form" onSubmit={submitVitals}>
               <div className="form-grid-3">
                 <div className="form-field"><label>BP Systolic (mmHg)</label><input type="number" className="input" value={form.bp_systolic} onChange={(e) => setForm({ ...form, bp_systolic: e.target.value })} /></div>
                 <div className="form-field"><label>BP Diastolic (mmHg)</label><input type="number" className="input" value={form.bp_diastolic} onChange={(e) => setForm({ ...form, bp_diastolic: e.target.value })} /></div>
@@ -204,14 +215,14 @@ export default function NursingView({ user, notify }) {
                   </label>
                 </div>
               </div>
-              <div className="modal-actions">
-                <button type="button" className="btn btn-secondary" onClick={() => setSelectedVisit(null)}>Cancel</button>
-                <button type="submit" className="btn btn-primary">Save &amp; Send to Doctor</button>
-              </div>
             </form>
+            <div className="section" style={{ marginTop: 16 }}>
+              <h4>Messages about this visit</h4>
+              <Thread type="visit" id={selectedVisit.id} user={user} notify={notify} placeholder="e.g. Patient needs an interpreter" />
+            </div>
           </>
         )}
-      </Modal>
+      </Drawer>
     </>
   );
 }

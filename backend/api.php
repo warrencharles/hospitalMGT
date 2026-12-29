@@ -129,6 +129,7 @@ function handle_api_request(string $uriPath, string $method): void
                 'department' => $user['department'],
                 'permissions' => $access['permissions'],
                 'emergency_active' => $access['emergency_active'],
+                'emergency_expires' => $access['emergency_expires'],
             ],
         ]);
     }
@@ -179,8 +180,15 @@ function handle_api_request(string $uriPath, string $method): void
         ]);
     }
 
+    if ($resource === 'emergency-access' && $method === 'DELETE') {
+        $pdo->prepare('UPDATE emergency_access_logs SET expires_at = ? WHERE user_id = ? AND expires_at > ?')->execute([time(), $currentUser['uid'], time()]);
+        log_audit($pdo, $currentUser, 'EMERGENCY_ACCESS_ENDED', 'users', (string)$currentUser['uid'], 'Emergency access ended by the user');
+        bump_sync_rev($pdo);
+        json_response(['ok' => true]);
+    }
+
     if ($resource === 'emergency-access' && $method === 'POST') {
-        require_perm($currentUser, 'nursing.record', 'consultation.write', 'patients.clinical_history');
+        require_perm($currentUser, 'nursing.record', 'consultation.write', 'lab.process', 'radiology.process', 'pharmacy.dispense');
         $body = read_json_body();
         $reason = trim((string)($body['reason'] ?? ''));
         if (strlen($reason) < 5) {
@@ -194,9 +202,34 @@ function handle_api_request(string $uriPath, string $method): void
         json_response(['ok' => true, 'expires_at' => date('Y-m-d H:i:s', $expiresAt)]);
     }
 
-    if ($resource === 'sessions' && $method === 'GET') {
-        require_perm($currentUser, 'admin.security', 'audit.view');
-        $rows = $pdo->query("SELECT s.session_id, s.ip_address, s.last_activity, s.expires_at, s.revoked, s.created_at, u.username, u.full_name, u.role FROM user_sessions s JOIN users u ON u.id = s.user_id ORDER BY s.last_activity DESC LIMIT 100")->fetchAll();
+    if ($resource === 'sessions') {
+        if ($method === 'GET') {
+            require_perm($currentUser, 'admin.security', 'audit.view');
+            $rows = $pdo->query("SELECT s.session_id, s.ip_address, s.last_activity, s.expires_at, s.revoked, s.created_at, u.username, u.full_name, u.role FROM user_sessions s JOIN users u ON u.id = s.user_id ORDER BY s.last_activity DESC LIMIT 100")->fetchAll();
+            json_response($rows);
+        }
+        if ($method === 'DELETE' && $sub) {
+            $stmt = $pdo->prepare('SELECT * FROM user_sessions WHERE session_id = ?');
+            $stmt->execute([$sub]);
+            $sess = $stmt->fetch();
+            if (!$sess) json_response(['error' => 'Session not found.'], 404);
+            if ((int)$sess['user_id'] !== (int)$currentUser['uid']) {
+                require_perm($currentUser, 'admin.security');
+            }
+            $pdo->prepare('UPDATE user_sessions SET revoked = 1 WHERE session_id = ?')->execute([$sub]);
+            log_audit($pdo, $currentUser, 'SESSION_REVOKED', 'user_sessions', $sub, "Revoked session for user #{$sess['user_id']}");
+            bump_sync_rev($pdo);
+            json_response(['ok' => true]);
+        }
+    }
+
+    if ($resource === 'my-sessions' && $method === 'GET') {
+        $stmt = $pdo->prepare('SELECT session_id, ip_address, last_activity, expires_at, revoked, created_at FROM user_sessions WHERE user_id = ? ORDER BY last_activity DESC LIMIT 20');
+        $stmt->execute([$currentUser['uid']]);
+        $rows = $stmt->fetchAll();
+        foreach ($rows as &$r) {
+            $r['is_current'] = ($r['session_id'] === ($currentUser['sid'] ?? ''));
+        }
         json_response($rows);
     }
 
@@ -282,6 +315,8 @@ function handle_api_request(string $uriPath, string $method): void
     if ($resource === 'approvals' && $method === 'GET') json_response(approvals_pending_counts($pdo, $currentUser));
     if ($resource === 'ack' && $method === 'POST') handle_acknowledge($pdo, $segments, $currentUser);
     if ($resource === 'statement' && $method === 'GET') handle_statement($pdo, $id, $currentUser);
+    if ($resource === 'emergency-visit' && $method === 'POST') handle_emergency_visit($pdo, $id, $currentUser);
+    if ($resource === 'comments') handle_comments($pdo, $method, $currentUser);
     if ($resource === 'claims') handle_claims($pdo, $method, $id, $currentUser);
     if ($resource === 'merge-requests') handle_merge_requests($pdo, $method, $id, $currentUser);
     if ($resource === 'substitutions') handle_substitutions($pdo, $method, $id, $currentUser);

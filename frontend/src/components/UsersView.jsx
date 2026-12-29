@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useConfirm } from '../confirm.jsx';
+import ActionMenu from '../ActionMenu.jsx';
 import { apiFetch, hasPerm } from '../api.js';
 import Modal from '../Modal.jsx';
 
@@ -30,9 +31,9 @@ const DEPARTMENTS = [
 
 export default function UsersView({ currentUser, notify }) {
   const confirm = useConfirm();
-  const [tab, setTab] = useState('users');
+  const canManageUsers = hasPerm(currentUser, 'admin.users');
+  const [tab, setTab] = useState(canManageUsers ? 'users' : 'requests');
   const [users, setUsers] = useState([]);
-  const [rolesMatrix, setRolesMatrix] = useState([]);
   const [allPerms, setAllPerms] = useState([]);
   const [accessReqs, setAccessReqs] = useState([]);
 
@@ -42,8 +43,6 @@ export default function UsersView({ currentUser, notify }) {
   const [editDept, setEditDept] = useState('General Outpatient');
   const [grantPerm, setGrantPerm] = useState({ permission: '', expires_at: '', reason: '' });
 
-  const canManageUsers = hasPerm(currentUser, 'admin.users');
-
   async function loadData() {
     try {
       const [u, r, ar] = await Promise.all([
@@ -52,7 +51,6 @@ export default function UsersView({ currentUser, notify }) {
         apiFetch('/api/access-requests'),
       ]);
       setUsers(u);
-      setRolesMatrix(r.roles || []);
       setAllPerms(r.all_permissions || []);
       setAccessReqs(ar);
       if (r.all_permissions?.[0] && !grantPerm.permission) {
@@ -76,6 +74,18 @@ export default function UsersView({ currentUser, notify }) {
       });
       notify('User account created');
       setNewUser({ username: '', full_name: '', password: '', role: 'receptionist', department: 'General Outpatient' });
+      loadData();
+    } catch (err) {
+      notify(err.message);
+    }
+  }
+
+  async function deleteUser(u) {
+    const ok = await confirm({ title: `Delete ${u.full_name}?`, message: 'Only accounts that never signed in and have no activity can be deleted. Otherwise suspend the account so the audit trail stays complete.', confirmLabel: 'Delete account', tone: 'danger' });
+    if (!ok) return;
+    try {
+      await apiFetch(`/api/users/${u.id}`, { method: 'DELETE' });
+      notify('Account deleted');
       loadData();
     } catch (err) {
       notify(err.message);
@@ -182,9 +192,6 @@ export default function UsersView({ currentUser, notify }) {
             Staff Accounts ({users.length})
           </button>
         )}
-        <button className={`tab-btn ${tab === 'roles' ? 'active' : ''}`} onClick={() => setTab('roles')}>
-          Role Permission Bundles
-        </button>
         <button className={`tab-btn ${tab === 'requests' ? 'active' : ''}`} onClick={() => setTab('requests')}>
           Access &amp; Suspension Requests ({accessReqs.filter((a) => a.status === 'Pending').length})
         </button>
@@ -228,36 +235,14 @@ export default function UsersView({ currentUser, notify }) {
                     <td><span className={`badge ${u.is_active ? 'badge-success' : 'badge-danger'}`}>{u.is_active ? 'Active' : 'Suspended'}</span></td>
                     <td>
                       {u.id !== currentUser.id && (
-                        <div className="toolbar">
-                          <button className="btn btn-primary btn-sm" onClick={() => openEditAccess(u)}>Roles / Perms</button>
-                          <button className="btn btn-secondary btn-sm" onClick={() => toggleUserActive(u)}>
-                            {u.is_active ? 'Suspend' : 'Activate'}
-                          </button>
-                        </div>
+                        <ActionMenu
+                          primary={{ label: 'Roles & permissions', onClick: () => openEditAccess(u) }}
+                          items={[
+                            { group: 'Account', label: u.is_active ? 'Suspend account' : 'Reactivate account', onClick: () => toggleUserActive(u) },
+                            hasPerm(currentUser, 'users.delete_unused') && { group: 'Danger zone', label: 'Delete (never used)', tone: 'danger', onClick: () => deleteUser(u) },
+                          ]}
+                        />
                       )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {tab === 'roles' && (
-        <div className="card">
-          <div className="card-header"><h3>Role Permission Bundles</h3></div>
-          <div className="table-wrap">
-            <table>
-              <thead><tr><th>Role</th><th>Assigned Permissions</th></tr></thead>
-              <tbody>
-                {rolesMatrix.map((r) => (
-                  <tr key={r.role}>
-                    <td style={{ whiteSpace: 'nowrap' }}><strong>{r.label}</strong> <div style={{ fontSize: 11, color: 'var(--muted)' }}>{r.role}</div></td>
-                    <td>
-                      <div className="toolbar" style={{ gap: 4 }}>
-                        {r.permissions.map((p) => <span key={p} className="badge badge-muted">{p}</span>)}
-                      </div>
                     </td>
                   </tr>
                 ))}

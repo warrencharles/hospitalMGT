@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import Portal from '../Portal.jsx';
 import { apiFetch } from '../api.js';
 
 const EMPTY_PATIENT = {
@@ -63,7 +64,7 @@ export default function PatientModal({ isOpen, patient, onClose, onSaved, notify
   }
 
   return (
-    <div className="modal-backdrop">
+    <Portal><div className="modal-backdrop">
       <div className="modal">
         <h3 style={{ marginTop: 0 }}>{patient?.id ? 'Edit Patient' : 'Register New Patient'}</h3>
         <form onSubmit={handleSubmit}>
@@ -157,6 +158,6 @@ export default function PatientModal({ isOpen, patient, onClose, onSaved, notify
           </div>
         </form>
       </div>
-    </div>
+    </div></Portal>
   );
 }

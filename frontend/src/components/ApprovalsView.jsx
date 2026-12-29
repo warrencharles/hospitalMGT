@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import Portal from '../Portal.jsx';
 import { apiFetch, hasPerm } from '../api.js';
 import { useRealtimeSync } from '../useRealtimeSync.js';
 
@@ -112,7 +113,7 @@ export default function ApprovalsView({ user, currency, notify, onChange }) {
       </div>
 
       {decision && (
-        <div className="modal-backdrop">
+        <Portal><div className="modal-backdrop">
           <div className="modal" style={{ maxWidth: 440 }}>
             <h3 style={{ marginTop: 0 }}>{decision.status === 'Approved' ? 'Approve' : 'Reject'} {decision.row.type}</h3>
             <p className="hint" style={{ marginTop: 0 }}>{decision.row.subject} · {decision.row.detail}</p>
@@ -127,7 +128,7 @@ export default function ApprovalsView({ user, currency, notify, onChange }) {
               </div>
             </form>
           </div>
-        </div>
+        </div></Portal>
       )}
     </>
   );
